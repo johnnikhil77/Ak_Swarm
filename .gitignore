@@ -1,0 +1,18 @@
+.venv/
+__pycache__/
+*.pyc
+.mypy_cache/
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+
+# run outputs: telemetry databases, GRPO checkpoints, logs
+runs/
+*.db
+*.db-wal
+*.db-shm
+
+# local environment / secrets
+.env
+.env.*

@@ -1,0 +1,32 @@
+# Test-time search configuration (validated by swarm.search.config.SearchConfig)
+llm:
+  backend: vllm                      # vllm (OpenAI-compatible) | ollama
+  base_url: http://localhost:8000    # ollama default: http://localhost:11434
+  model: deepseek-ai/DeepSeek-R1-Distill-Qwen-7B
+  temperature: 0.8
+  max_tokens: 2048
+  timeout_s: 120
+  max_retries: 3
+  max_concurrency: 8
+  request_logprobs: true             # PUCT priors from mean token logprob (vLLM only)
+mcts:
+  c_puct: 1.4
+  branching: 3                       # children generated + sandbox-evaluated per expansion
+  max_depth: 4
+  history_limit: 3
+  prior_temperature: 1.0
+budget:                              # search stops when ANY limit is hit
+  max_iterations: 20
+  max_evals: 100
+  max_tokens: null
+  max_seconds: null
+best_of_n:
+  n: 8
+  rounds: 1                          # >1 enables iterative refinement of the current best
+reward:
+  format_weight: 0.1
+  correctness_weight: 1.0
+  speedup_weight: 1.0
+  speedup_max: 2.0                   # R_max (log-space)
+  hack_penalty_high: 2.0
+  hack_penalty_low: 0.1

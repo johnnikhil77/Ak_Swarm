@@ -1,0 +1,38 @@
+# Run from the repository root:
+#   docker compose -f docker/docker-compose.yml build sandbox      # builds the image DockerDriver expects
+#   docker compose -f docker/docker-compose.yml up dashboard       # http://127.0.0.1:8080
+#
+# STATUS: written, schema-checked with `docker compose config`; images NOT built, services NOT started.
+#
+# `sandbox` is build-only: untrusted code is never run by compose. DockerDriver launches throwaway
+# containers from the `akswarm-sandbox` image itself, with its own per-run hardening flags.
+# Run the search / GRPO CLIs on the host (scripts/run_search.py --driver docker --image akswarm-sandbox)
+# and point them at ./runs/telemetry.db to see them live in the dashboard.
+
+name: akswarm
+
+services:
+  sandbox:
+    image: akswarm-sandbox
+    profiles: ["build"]          # never started by `up`; only `build`
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.sandbox
+
+  dashboard:
+    image: akswarm-dashboard
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile.dashboard
+    ports:
+      - "127.0.0.1:8080:8080"     # loopback only: the dashboard has no authentication
+    volumes:
+      # SQLite WAL needs write access to the -shm file even for readers, so this is not :ro.
+      - ../runs:/data
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped

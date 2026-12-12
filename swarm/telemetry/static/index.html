@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>AK-SWARM Dashboard</title>
+<style>
+:root{--bg:#0f1318;--panel:#171d25;--line:#2a3441;--fg:#d8dee8;--mut:#8593a6;--ok:#4cc38a;--bad:#ef6b6b;--warn:#e5b94e;--a:#5aa9ff;--b:#c58bff;--c:#ff9d5c}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,Segoe UI,sans-serif}
+header{display:flex;gap:16px;align-items:center;padding:10px 18px;border-bottom:1px solid var(--line);position:sticky;top:0;background:var(--bg);z-index:2}
+h1{font-size:16px;margin:0;letter-spacing:.5px}h2{font-size:13px;margin:0 0 8px;color:var(--mut);text-transform:uppercase;letter-spacing:.8px}
+select,button{background:var(--panel);color:var(--fg);border:1px solid var(--line);border-radius:6px;padding:4px 8px;font:inherit}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(560px,1fr));gap:14px;padding:14px 18px}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:10px;padding:12px 14px;min-width:0}
+.wide{grid-column:1/-1}.row{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+.dot{width:9px;height:9px;border-radius:50%;background:var(--bad);display:inline-block}.dot.on{background:var(--ok)}
+.chip{border:1px solid var(--line);border-radius:999px;padding:1px 9px;font-size:12px;color:var(--mut)}
+svg{width:100%;height:220px;display:block}svg text{fill:var(--mut);font-size:10px}
+.legend span{margin-right:12px;font-size:12px}.legend i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:4px}
+#tree{max-height:360px;overflow:auto;font-family:ui-monospace,Consolas,monospace;font-size:12px;border:1px solid var(--line);border-radius:6px;padding:6px}
+.n{padding:1px 4px;cursor:pointer;white-space:nowrap;border-radius:4px}.n:hover,.n.sel{background:#243040}
+.s-ok{color:var(--ok)}.s-wrong_answer,.s-runtime_error,.s-compile_error,.s-timeout,.s-format_error{color:var(--bad)}.s-rejected{color:var(--warn)}
+pre{margin:0;background:#0b0f14;border:1px solid var(--line);border-radius:6px;padding:8px;max-height:200px;overflow:auto;white-space:pre-wrap;word-break:break-word;font:12px/1.4 ui-monospace,Consolas,monospace}
+table{width:100%;border-collapse:collapse;font-size:12px}th,td{text-align:left;padding:3px 6px;border-bottom:1px solid var(--line);vertical-align:top}th{color:var(--mut);font-weight:500}
+.split{display:grid;grid-template-columns:1fr 1fr;gap:12px}.k{color:var(--mut)}.empty{color:var(--mut);padding:30px;text-align:center}
+</style></head><body>
+<header><h1>AK-SWARM</h1>
+<label>Run <select id="run"></select></label>
+<span><span id="dot" class="dot"></span> <span id="live">connecting…</span></span>
+<span id="fail" class="row"></span></header>
+<div class="grid">
+ <section class="panel"><h2>1 · Pass@k scaling vs compute budget</h2>
+  <div class="row"><label>x <select id="xsel"><option>tokens</option><option>evals</option><option>seconds</option></select></label><span class="k" id="passk"></span></div>
+  <svg id="c-scale"></svg><div class="legend" id="l-scale"></div><div class="k" id="passknote"></div></section>
+ <section class="panel"><h2>2 · Kernel speedup over iterations</h2>
+  <svg id="c-speed"></svg><div class="legend"><span><i style="background:var(--a)"></i>eval</span><span><i style="background:var(--ok)"></i>Pareto frontier (earliest best)</span></div>
+  <h2 style="margin-top:8px">Latency distribution (passing kernels, ms)</h2><svg id="c-lat" style="height:120px"></svg></section>
+ <section class="panel wide"><h2>3 · Live search tree</h2>
+  <div class="row"><label>Task <select id="task"></select></label><span class="k" id="treeinfo"></span></div>
+  <div class="split"><div id="tree"></div><div id="detail"><div class="empty">Select a node</div></div></div></section>
+ <section class="panel"><h2>Training (GRPO)</h2><svg id="c-train"></svg>
+  <div class="legend"><span><i style="background:var(--a)"></i>reward mean</span><span><i style="background:var(--ok)"></i>pass rate</span><span><i style="background:var(--c)"></i>KL</span></div></section>
+ <section class="panel"><h2>4 · Reward-hacking audit log</h2><div style="max-height:300px;overflow:auto"><table id="hacks"></table></div></section>
+</div>
+<script>
+const $=id=>document.getElementById(id), NS='http://www.w3.org/2000/svg';
+const api=async(p)=>{const r=await fetch(p);if(!r.ok)throw new Error(p+' '+r.status);return r.json()};
+const rq=()=>$('run').value?('run_id='+encodeURIComponent($('run').value)):'';
+const COL=['var(--a)','var(--b)','var(--c)','var(--ok)'];
+const el=(t,a={},txt)=>{const e=document.createElementNS(NS,t);for(const k in a)e.setAttribute(k,a[k]);if(txt!==undefined)e.textContent=txt;return e};
+const h=(t,props={},...kids)=>{const e=document.createElement(t);Object.assign(e,props);kids.forEach(k=>e.append(k));return e};
+const fmt=v=>v==null?'–':(Math.abs(v)>=1000||(Math.abs(v)<.01&&v!==0))?v.toExponential(1):(+v.toFixed(3)).toString();
+function chart(svg,series,{ymin,ymax,xlabel='',scatter=false}={}){
+  svg.replaceChildren();const W=Math.max(320,svg.clientWidth||600),H=220,m={l:44,r:10,t:16,b:22};svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  const pts=series.flatMap(s=>s.points);
+  if(!pts.length){svg.append(el('text',{x:W/2,y:H/2,'text-anchor':'middle'},'no data yet'));return}
+  const xs=pts.map(p=>p.x),ys=pts.map(p=>p.y);let x0=Math.min(...xs),x1=Math.max(...xs),y0=ymin??Math.min(...ys),y1=ymax??Math.max(...ys);
+  if(x1===x0){x1=x0+1}if(y1===y0){y1=y0+1}
+  const X=x=>m.l+(x-x0)/(x1-x0)*(W-m.l-m.r),Y=y=>H-m.b-(y-y0)/(y1-y0)*(H-m.t-m.b);
+  for(let i=0;i<=4;i++){const y=y0+(y1-y0)*i/4;svg.append(el('line',{x1:m.l,x2:W-m.r,y1:Y(y),y2:Y(y),stroke:'#2a3441'}),el('text',{x:m.l-4,y:Y(y)+3,'text-anchor':'end'},fmt(y)))}
+  for(let i=0;i<=4;i++){const x=x0+(x1-x0)*i/4;svg.append(el('text',{x:X(x),y:H-6,'text-anchor':'middle'},fmt(x)))}
+  svg.append(el('text',{x:W-m.r,y:10,'text-anchor':'end'},xlabel));
+  series.forEach((s,i)=>{const c=s.color||COL[i%COL.length],P=s.points;
+    if(!s.dots&&!s.step&&!scatter&&P.length>1)svg.append(el('polyline',{points:P.map(p=>X(p.x)+','+Y(p.y)).join(' '),fill:'none',stroke:c,'stroke-width':s.step?2:1.6,'stroke-linejoin':'round'}));
+    if(s.step&&P.length){let d='M'+X(P[0].x)+','+Y(P[0].y);for(let j=1;j<P.length;j++)d+=' H'+X(P[j].x)+' V'+Y(P[j].y);d+=' H'+X(x1);svg.append(el('path',{d,fill:'none',stroke:c,'stroke-width':2}))}
+    if(s.dots||scatter||P.length<40)P.forEach(p=>svg.append(el('circle',{cx:X(p.x),cy:Y(p.y),r:s.step?3.5:2.5,fill:c,opacity:s.dots?.55:1})))});
+}
+function bars(svg,items){svg.replaceChildren();const W=Math.max(320,svg.clientWidth||600),H=svg.clientHeight||120;svg.setAttribute('viewBox',`0 0 ${W} ${H}`);
+  if(!items.length){svg.append(el('text',{x:W/2,y:H/2,'text-anchor':'middle'},'no data yet'));return}
+  const mx=Math.max(...items.map(i=>i.count)),bw=(W-20)/items.length;
+  items.forEach((it,i)=>{const bh=(H-22)*it.count/mx;svg.append(el('rect',{x:10+i*bw+1,y:H-16-bh,width:bw-2,height:bh,fill:'var(--a)'}),el('text',{x:10+i*bw+bw/2,y:H-4,'text-anchor':'middle'},fmt(it.lo)))})}
+
+async function loadRuns(){const runs=await api('/api/runs');const s=$('run'),cur=s.value;s.replaceChildren(h('option',{value:'',textContent:'all runs'}));
+  runs.forEach(r=>s.append(h('option',{value:r.id,textContent:`${r.kind} · ${r.name} · ${r.status} · ${r.id.slice(0,6)}`})));s.value=[...s.options].some(o=>o.value===cur)?cur:''}
+async function loadScale(){const x=$('xsel').value,d=await api('/api/scaling?x='+x+'&'+rq());
+  chart($('c-scale'),Object.entries(d.curves).map(([a,c])=>({name:a,points:c.map(p=>({x:p.x,y:p.solved}))})),{ymin:0,ymax:1,xlabel:x});
+  $('l-scale').replaceChildren(...Object.keys(d.curves).map((a,i)=>h('span',{},h('i',{style:'background:'+COL[i%4]}),a)));
+  const k=await api('/api/passk?'+rq());$('passk').textContent=Object.entries(k.pass_at_k).filter(([,v])=>v!=null).map(([a,v])=>`pass@${a}=${fmt(v)}`).join('  ')||'no evaluations yet';$('passknote').textContent=k.note}
+async function loadKernels(){const d=await api('/api/kernels?'+rq());
+  chart($('c-speed'),[{points:d.speedup_points.map(p=>({x:p.step,y:p.speedup})),dots:true},{points:d.pareto.map(p=>({x:p.step,y:p.speedup})),color:'var(--ok)',step:true}],{xlabel:'iteration (x speedup)'});
+  bars($('c-lat'),d.latency_histogram)}
+async function loadTrain(){const id=$('run').value;if(!id){chart($('c-train'),[]);return}const d=await api('/api/train?run_id='+id);
+  chart($('c-train'),[{points:d.map(m=>({x:m.step,y:m.reward_mean}))},{points:d.map(m=>({x:m.step,y:m.pass_rate}))},{points:d.map(m=>({x:m.step,y:m.kl})),color:'var(--c)'}],{xlabel:'step'})}
+async function loadFail(){const f=await api('/api/failures?'+rq());$('fail').replaceChildren(...Object.entries(f.status).map(([k,v])=>h('span',{className:'chip s-'+k,textContent:`${k} ${v}`})),
+  ...Object.entries(f.hack_rules).map(([k,v])=>h('span',{className:'chip s-rejected',textContent:`hack:${k} ${v}`})))}
+async function loadHacks(){const rows=await api('/api/hacks?limit=100&'+rq());const t=$('hacks');t.replaceChildren(h('tr',{},...['time','sev','rule','task','step','detail'].map(x=>h('th',{textContent:x}))));
+  rows.forEach(r=>t.append(h('tr',{},h('td',{textContent:new Date(r.ts*1000).toLocaleTimeString()}),h('td',{className:r.severity==='high'?'s-wrong_answer':'',textContent:r.severity}),h('td',{textContent:r.rule}),h('td',{textContent:r.task_id||''}),h('td',{textContent:r.step??''}),h('td',{textContent:r.detail||'',title:r.code||''}))));
+  if(!rows.length)t.append(h('tr',{},h('td',{colSpan:6,className:'empty',textContent:'no flagged attempts'})))}
+let selNode=null;
+async function loadTasks(){const id=$('run').value,s=$('task'),cur=s.value;if(!id){s.replaceChildren();$('tree').replaceChildren(h('div',{className:'empty',textContent:'select a run'}));return}
+  const t=await api('/api/trees?run_id='+id);s.replaceChildren(...t.map(x=>h('option',{value:x.task_id,textContent:`${x.task_id} (${x.algorithm}, ${x.nodes} nodes)`})));if([...s.options].some(o=>o.value===cur))s.value=cur;await loadTree()}
+async function loadTree(){const id=$('run').value,tid=$('task').value;if(!id||!tid)return;const ns=await api(`/api/tree/${id}/${encodeURIComponent(tid)}`);
+  const ids=new Set(ns.map(n=>n.node_id)),kids={};ns.forEach(n=>(kids[ids.has(n.parent_id)?n.parent_id:'']??=[]).push(n));const root=$('tree');root.replaceChildren();
+  const walk=(pid,d)=>(kids[pid]||[]).forEach(n=>{const q=n.visits?n.value_sum/n.visits:0;
+    root.append(h('div',{className:'n'+(selNode===n.node_id?' sel':''),style:`padding-left:${d*16+4}px`,onclick:()=>{selNode=n.node_id;loadTree();showNode(n.node_id)}},
+      h('span',{className:'s-'+n.status,textContent:'● '}),`${n.node_id} `,h('span',{className:'k',textContent:`N=${n.visits} Q=${fmt(q)} P=${fmt(n.prior)} R=${fmt(n.reward_total)}`})));walk(n.node_id,d+1)});
+  walk('',0);$('treeinfo').textContent=`${ns.length} nodes`}
+async function showNode(nid){const d=await api(`/api/node/${$('run').value}/${encodeURIComponent($('task').value)}/${nid}`),box=$('detail');box.replaceChildren(
+  h('div',{},h('b',{textContent:d.node_id}),` status `,h('span',{className:'s-'+d.status,textContent:d.status}),` correctness ${fmt(d.correctness)} speedup ${fmt(d.speedup)}`),
+  h('div',{className:'k',textContent:d.reward?`reward: format ${fmt(d.reward.format)} + correctness ${fmt(d.reward.correctness)} + speedup ${fmt(d.reward.speedup)} − hack ${fmt(d.reward.hack_penalty)} = ${fmt(d.reward_total)}`:'no reward'}),
+  h('div',{className:'k',textContent:'<think>'}),h('pre',{textContent:d.think||'(none)'}),h('div',{className:'k',textContent:'code / diff'}),h('pre',{textContent:d.code||'(none)'}),
+  h('div',{className:'k',textContent:'compiler / test feedback'}),h('pre',{textContent:d.error||'(none)'}),
+  ...(d.hack_flags.length?[h('div',{className:'k s-rejected',textContent:'guardrail flags: '+d.hack_flags.map(f=>f.rule+' ('+f.severity+')').join(', ')})]:[]))}
+const loaders={scale:loadScale,kern:loadKernels,train:loadTrain,fail:loadFail,hack:loadHacks,tasks:loadTasks};
+async function refreshAll(){await loadRuns().catch(()=>{});await Promise.all(Object.values(loaders).map(f=>f().catch(e=>console.error(e))))}
+let timer=null;const debounced=()=>{clearTimeout(timer);timer=setTimeout(refreshAll,300)};
+$('run').onchange=()=>{selNode=null;refreshAll()};$('xsel').onchange=()=>loadScale();$('task').onchange=()=>{selNode=null;loadTree()};
+function connect(){const ws=new WebSocket((location.protocol==='https:'?'wss://':'ws://')+location.host+'/ws/events');
+  ws.onopen=()=>{$('dot').className='dot on';$('live').textContent='live'};ws.onclose=()=>{$('dot').className='dot';$('live').textContent='reconnecting…';setTimeout(connect,2000)};
+  ws.onmessage=m=>{const e=JSON.parse(m.data);if(e.type!=='hello')debounced()}}
+refreshAll();connect();
+</script></body></html>

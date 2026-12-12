@@ -1,0 +1,28 @@
+# Phase 6 smoke test on CPU: real model, minimal budget (group_size=2, 128 new tokens, fp32).
+model_name: Qwen/Qwen2.5-Coder-0.5B-Instruct
+dtype: float32           # bf16 falls back to slow single-core CPU math here; fp32 = ~2 GB weights
+device: cpu
+seed: 0
+steps: 2
+prompts_per_step: 1
+group_size: 2
+max_prompt_tokens: 768
+max_new_tokens: 128
+temperature: 1.0
+clip_eps: 0.2
+beta: 0.04
+inner_epochs: 1
+lr: 1.0e-5
+max_grad_norm: 1.0
+loss_agg: seq_mean
+micro_batch_size: 2
+checkpoint_every: 1
+lora:
+  enabled: true
+  r: 8
+  alpha: 16
+  dropout: 0.0
+  target_modules: null
+  quantize_4bit: false
+curriculum: {pass_low: 0.1, pass_high: 0.7, window: 32, min_attempts: 8, off_band_weight: 0.05, replay_top_k: 4}
+reward: {format_weight: 0.1, correctness_weight: 1.0, speedup_weight: 1.0, speedup_max: 2.0, hack_penalty_high: 2.0, hack_penalty_low: 0.1}

@@ -1,0 +1,9 @@
+--- a/geom/shapes.py
++++ b/geom/shapes.py
+@@ -8,5 +8,5 @@
+     if x < lo:
+         return lo
+     if x > hi:
+-        return lo  # BUG: should return hi
++        return hi
+     return x

@@ -1,0 +1,3 @@
+{"id": "swe-rle-last-run", "title": "RLE drops final run",
+ "prompt": "The run-length encoder in rle/codec.py loses data. Fix the bug with a unified diff against the repository. Do not modify tests.",
+ "min_tests": 4}

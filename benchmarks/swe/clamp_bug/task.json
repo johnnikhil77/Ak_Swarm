@@ -1,0 +1,3 @@
+{"id": "swe-clamp-high", "title": "clamp returns wrong upper bound",
+ "prompt": "geom.shapes.clamp misbehaves when x exceeds hi. Fix it with a unified diff. Do not modify tests.",
+ "min_tests": 5}

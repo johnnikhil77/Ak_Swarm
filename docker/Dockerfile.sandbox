@@ -1,0 +1,36 @@
+# AK-SWARM sandbox image: the ONLY place untrusted candidate kernels / model diffs are executed.
+#
+#   docker build -f docker/Dockerfile.sandbox -t akswarm-sandbox .
+#
+# Deliberately minimal: Python + CPU PyTorch + numpy + pytest. It contains no AK-SWARM source, no
+# credentials and no orchestrator code; the harness and the candidate are mounted read-only at /work
+# by swarm.sandbox.isolation.DockerDriver, which also supplies the runtime hardening flags
+# (--network none, --read-only, --cap-drop ALL, no-new-privileges, user 65534, memory/cpu/pids limits).
+#
+# STATUS: written but NOT built or run on the machine that produced it (no python base image was pulled).
+# The command flags in DockerDriver are unit-tested; real container isolation is unverified.
+#
+# GPU: build with a CUDA wheel index, e.g.
+#   docker build -f docker/Dockerfile.sandbox --build-arg TORCH_INDEX=https://download.pytorch.org/whl/cu121 \
+#       -t akswarm-sandbox-gpu .
+# and run through DockerDriver with GPU tasks (`--gpus all` needs the NVIDIA Container Toolkit on the host).
+# The GPU variant, CUDA event timing and Triton are untested.
+
+FROM python:3.11-slim
+
+ARG TORCH_INDEX=https://download.pytorch.org/whl/cpu
+ARG TORCH_SPEC="torch>=2.2"
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    HOME=/tmp
+
+RUN pip install --index-url ${TORCH_INDEX} --extra-index-url https://pypi.org/simple \
+        "${TORCH_SPEC}" "numpy>=1.26" "pytest>=8" \
+    && rm -rf /root/.cache
+
+# Unprivileged by default; DockerDriver also passes --user 65534:65534 explicitly.
+USER 65534:65534
+WORKDIR /work

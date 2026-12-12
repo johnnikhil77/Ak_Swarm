@@ -1,0 +1,30 @@
+# AK-SWARM telemetry dashboard (FastAPI + static UI). Read-only consumer of the SQLite run registry.
+#
+#   docker build -f docker/Dockerfile.dashboard -t akswarm-dashboard .
+#
+# The dashboard shows model reasoning and generated code and has NO authentication. Publish it only on
+# loopback (docker-compose.yml binds 127.0.0.1) or behind your own authenticating proxy.
+#
+# STATUS: written but NOT built or run. The dashboard itself is tested outside Docker.
+# The base dependency `torch` is pulled in by pyproject.toml, so the CPU wheel index is used to keep it small.
+
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PIP_DISABLE_PIP_VERSION_CHECK=1
+
+WORKDIR /app
+COPY pyproject.toml README.md ./
+COPY src ./src
+COPY swarm ./swarm
+COPY scripts ./scripts
+
+RUN pip install --extra-index-url https://download.pytorch.org/whl/cpu ".[telemetry]" \
+    && rm -rf /root/.cache
+
+RUN useradd --system --uid 10001 --no-create-home akswarm && mkdir -p /data && chown akswarm /data
+USER akswarm
+EXPOSE 8080
+CMD ["python", "scripts/launch_dashboard.py", "--db", "/data/telemetry.db", "--host", "0.0.0.0", "--port", "8080"]

@@ -1,0 +1,12 @@
+--- a/rle/codec.py
++++ b/rle/codec.py
+@@ -14,7 +14,8 @@
+         else:
+             out.append((cur, n))
+             cur, n = ch, 1
+-    return out  # BUG: final run is never appended
++    out.append((cur, n))
++    return out
+ 
+ 
+ def decode(pairs: list[tuple[str, int]]) -> str:
