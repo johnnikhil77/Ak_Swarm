@@ -5,24 +5,27 @@
 # The dashboard shows model reasoning and generated code and has NO authentication. Publish it only on
 # loopback (docker-compose.yml binds 127.0.0.1) or behind your own authenticating proxy.
 #
-# STATUS: written but NOT built or run. The dashboard itself is tested outside Docker.
-# The base dependency `torch` is pulled in by pyproject.toml, so the CPU wheel index is used to keep it small.
+# Slim on purpose: importing swarm.telemetry.api loads only pydantic, fastapi and prometheus_client
+# (checked: torch, ray and numpy are NOT imported), so this image installs just the telemetry runtime
+# dependencies instead of `pip install .[telemetry]`, which would pull in torch and ray.
+# Keep these pins in step with the `telemetry` extra in pyproject.toml. If swarm.telemetry ever starts
+# importing torch/ray, this image will fail at start-up with ImportError and needs the full install.
 
 FROM python:3.11-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
-    PIP_DISABLE_PIP_VERSION_CHECK=1
+    PIP_DISABLE_PIP_VERSION_CHECK=1 \
+    PYTHONPATH=/app
+
+RUN pip install "pydantic>=2.5" "fastapi>=0.110" "uvicorn>=0.29" "structlog>=24" \
+        "websockets>=12" "prometheus-client>=0.20" \
+    && rm -rf /root/.cache
 
 WORKDIR /app
-COPY pyproject.toml README.md ./
-COPY src ./src
 COPY swarm ./swarm
-COPY scripts ./scripts
-
-RUN pip install --extra-index-url https://download.pytorch.org/whl/cpu ".[telemetry]" \
-    && rm -rf /root/.cache
+COPY scripts/launch_dashboard.py ./scripts/launch_dashboard.py
 
 RUN useradd --system --uid 10001 --no-create-home akswarm && mkdir -p /data && chown akswarm /data
 USER akswarm

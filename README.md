@@ -89,13 +89,24 @@ docker compose -f docker/docker-compose.yml up dashboard                  # dash
   `--read-only`, `--cap-drop ALL`, `no-new-privileges`, user 65534, memory/cpu/pids limits, a read-only `/work`
   mount and a `noexec` tmpfs (exec is allowed only for GPU runs, which need JIT compilation).
 - `docker/Dockerfile.dashboard` and `docker/docker-compose.yml`: the dashboard, loopback-only, read-only root
-  filesystem. The `sandbox` compose service is build-only; compose never runs untrusted code.
-- **`akswarm-sandbox` is built and verified on CPU; the dashboard image is not built.** The sandbox image (1.54 GB)
+  filesystem, non-root user, all capabilities dropped. The image (217 MB) installs only the telemetry runtime
+  dependencies because `swarm.telemetry` does not import torch or ray; if that ever changes the container
+  fails at start-up with an `ImportError`. The `sandbox` compose service is build-only; compose never runs
+  untrusted code. Mount a directory containing `telemetry.db` at `./runs` (compose maps it to `/data`).
+- **Compose smoke test (dashboard, CPU, demo data): passed.** `docker compose up -d dashboard` starts, `/healthz`,
+  `/metrics`, `/`, `/api/runs`, `/api/passk`, `/api/scaling`, `/api/kernels`, `/api/failures`, `/api/hacks` return
+  200, `/api/train` and `/api/trees` return 200 with a `run_id` (422 without one, by design), and `/ws/events`
+  sends its hello message. `docker inspect` confirms user `akswarm`, read-only root, `cap_drop ALL`,
+  `no-new-privileges`, and a `127.0.0.1`-only port binding; the port was not reachable on the machine's LAN
+  address. The data was a dry-run/toy demo database, so this checks serving, not result quality. Not tested:
+  restart behaviour, concurrent clients, a database written live by another container, browser rendering
+  from inside the container (the UI was checked in a browser outside Docker earlier).
+- **`akswarm-sandbox` is built and verified on CPU.** The sandbox image (1.54 GB)
   builds, imports torch/numpy/pytest as uid 65534, and `tests/test_sandbox.py::test_docker_driver_real` passes:
   a real kernel evaluation through `DockerDriver` returns `OK`. With the `DockerDriver` flags, four probes inside
   a container were blocked: outbound network, writing to the `/work` mount, writing to `/usr`, and executing
   from the `noexec` `/tmp`. This is a smoke check, not a security audit: kernel/runtime escapes, resource-exhaustion
-  limits and seccomp behaviour were not tested. The compose file passes `docker compose config` but was not started.
+  limits and seccomp behaviour were not tested.
   The v0 test `tests/test_core.py::test_real_docker_isolation` also passes (it needs a local
   `python:3.11-slim` image). Building needs roughly 6 GB free on the drive holding Docker's disk image; a first
   attempt failed with an I/O error when that drive filled up. Firecracker isolation is
@@ -113,7 +124,8 @@ Measured on Windows 11, Python 3.13, torch 2.15 **CPU** build, Ray 2.61, Docker 
 | GRPO | Gradient-checked math; a toy loop that learns (reward about 0.27 to 1.06 over 30 steps on a tiny random GPT-2) | Learning on real code generation |
 | Real-model GRPO | `Qwen2.5-Coder-0.5B-Instruct`, CPU, fp32, LoRA, 2 steps x group 4, 512 tokens (30+ min/step): pipeline runs end to end, **pass rate 0 in both steps, no learning shown** | Anything beyond a smoke test |
 | Telemetry / dashboard | 9 tests plus manual browser check against dry-run and toy data | Load, auth (none exists), automated UI tests |
-| Hardware | CPU | **CUDA event timing, Triton starter, `--gpus`, QLoRA: untested (no GPU here)**; `mypy --strict` not run |
+| Typing | `mypy --strict swarm src scripts`: 0 errors in 59 files (mypy 2.4.1, pydantic plugin); a few narrow, coded `type: ignore` comments remain for untyped torch and bitsandbytes calls | `mypy --strict tests` reports 267 errors; the tests are not part of the typing target |
+| Hardware | CPU | **CUDA event timing, Triton starter, `--gpus`, QLoRA: untested (no GPU here)** |
 
 Known caveats:
 

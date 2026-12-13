@@ -66,3 +66,11 @@
 
 ## 0.6.4 - 2026-12-12
 - Pulled `python:3.11-slim` (45.6 MB). `pytest -m docker`: 2 passed (`test_real_docker_isolation`, `test_docker_driver_real`), 109 deselected.
+
+## 0.6.5 - 2026-12-13 (mypy --strict clean, compose smoke test)
+- `mypy --strict swarm src scripts`: 42 errors in 16 files -> 0 errors in 59 files. Fixes: removed 9 stale `type: ignore` comments, real annotations in `isolation.py`, `logs.py` (structlog `Processor`), `harness_kernel.py`, `ray_pool.py`, `engine.py`; Ray `logging_level` now `logging.WARNING`; `_kill_tree` branches on `sys.platform == "win32"` so `os.killpg` type-checks; `run_search.py` annotates `search: MCTS | BestOfNRefine`; `akswarm.search.mcts` selection/expansion rewritten without nullable-parent access (behaviour unchanged). Remaining `type: ignore[...]` comments are narrow and coded (untyped torch `backward`, bitsandbytes, `save_pretrained`). `tests/` is not type-checked (267 errors under `--strict`).
+- Verification after the fixes: `pytest -m "not docker and not gpu"` 109 passed, 2 deselected (26 min under load); `pytest -m docker` 2 passed.
+- `docker/Dockerfile.dashboard` slimmed: installs only pydantic, fastapi, uvicorn, structlog, websockets, prometheus-client (checked that `swarm.telemetry.api` does not import torch, ray or numpy); copies only `swarm/` and the launcher. Image 1.5 GB-class -> 217 MB.
+- Compose smoke test on CPU with a dry-run/toy demo database: dashboard container starts; health, metrics, index and the JSON API return 200 (`/api/train` and `/api/trees` need `run_id`); WebSocket hello received; hardening confirmed by `docker inspect`; port bound to 127.0.0.1 and unreachable on the LAN address. `docker compose down` leaves nothing listening.
+- Repository initialised with git (baseline `c1bf626`, fix `9b2bbae`); `.gitignore` excludes the venv, caches, `runs/` and databases.
+- Still unverified: GPU/CUDA/Triton, a live LLM server, QLoRA, container escape/seccomp/resource-limit enforcement.
