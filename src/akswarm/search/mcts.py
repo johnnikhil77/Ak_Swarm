@@ -6,7 +6,7 @@ import math
 import random
 from collections.abc import Hashable, Sequence
 from dataclasses import dataclass
-from typing import Generic, Protocol, TypeVar
+from typing import Generic, Protocol, TypeVar, cast
 
 S = TypeVar("S")
 A = TypeVar("A", bound=Hashable)
@@ -97,12 +97,14 @@ class MCTS(Generic[S, A]):
             node = root
             # selection: descend while fully expanded
             while not node.untried and node.children:
-                node = max(node.children, key=lambda ch, n=node: self._uct(n, ch))
+                parent = node
+                node = max(node.children, key=lambda ch: self._uct(parent, ch))
             # expansion
             if node.untried:
                 action = node.untried.pop()
-                node = self._new_node(self.problem.step(node.state, action), node, action)
-                node.parent.children.append(node)  # type: ignore[union-attr]
+                child = self._new_node(self.problem.step(node.state, action), node, action)
+                node.children.append(child)
+                node = child
             # simulation + backpropagation
             value = self._rollout(node.state)
             cur: _Node[S, A] | None = node
@@ -111,7 +113,7 @@ class MCTS(Generic[S, A]):
                 cur.total += value
                 cur = cur.parent
         stats = tuple(
-            ActionStat(c.action, c.visits, c.total / c.visits)  # type: ignore[arg-type]
+            ActionStat(cast(A, c.action), c.visits, c.total / c.visits)  # children always carry the action that created them
             for c in root.children
         )
         best = max(stats, key=lambda s: (s.visits, s.mean_value))
