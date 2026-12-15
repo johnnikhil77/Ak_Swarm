@@ -98,7 +98,7 @@ class _Capture:
 def _execute(argv: list[str], env: dict[str, str] | None, cwd: str | None, spec: RunSpec,
              cap: int, on_timeout: Callable[[subprocess.Popen[bytes]], None]) -> RawRun:
     kwargs: dict[str, object] = {}
-    if os.name == "nt":
+    if sys.platform == "win32":  # sys.platform, not os.name: mypy narrows only on sys.platform
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
