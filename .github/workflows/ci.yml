@@ -26,7 +26,7 @@ jobs:
       - name: Install
         run: |
           python -m pip install --upgrade pip setuptools wheel
-          pip install -e ".[dev,search,rl,telemetry]" pytest-timeout --no-build-isolation
+          pip install -e ".[dev,search,rl,telemetry]" pytest-timeout types-PyYAML --no-build-isolation
       - name: mypy --strict
         run: mypy --strict swarm src scripts
       - name: Tests (no Docker, no GPU)
