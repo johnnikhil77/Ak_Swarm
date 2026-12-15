@@ -430,6 +430,45 @@ class _ScriptedKernelDriver(IsolationDriver):
                       timed_out=False, duration_s=0.1, phase_s=0.05)
 
 
+def test_kernel_processes_get_fixed_allocator_settings_and_swe_runs_do_not():
+    # Positive: both kernel-harness processes (main run and the re-timing) start with glibc trimming off and a
+    # fixed mmap threshold, merged with the thread cap's environment. Negative: SWE runs have no timing loop
+    # and keep their plain environment.
+    from swarm.sandbox.runner import KERNEL_ENV
+    drv = _ScriptedKernelDriver(latency_ms=1.0)
+    specs: list[RunSpec] = []
+    run = drv.run
+    drv.run = lambda spec: (specs.append(spec), run(spec))[1]  # type: ignore[method-assign]
+    SandboxRunner(drv, use_gpu=False, warmup=1, iters=3, threads=2).evaluate_kernel(tasks()["kernel-fused-softmax"], GOOD)
+    assert len(specs) == 2 and "--reference-only" in specs[1].command
+    for spec in specs:
+        assert spec.env["GLIBC_TUNABLES"] == KERNEL_ENV["GLIBC_TUNABLES"] and spec.env["OMP_NUM_THREADS"] == "2"
+    assert "trim_threshold=" in KERNEL_ENV["GLIBC_TUNABLES"] and "mmap_threshold=33554432" in KERNEL_ENV["GLIBC_TUNABLES"]
+
+    class _Swe(LocalDriver):
+        seen: list[RunSpec] = []
+
+        def run(self, spec: RunSpec) -> "RawRun":
+            self.seen.append(spec)
+            return super().run(spec)
+
+    swe = _Swe()
+    SandboxRunner(swe, use_gpu=False, threads=2).evaluate_swe(tasks()["swe-rle-last-run"], DIFF)
+    assert swe.seen and all("GLIBC_TUNABLES" not in sp.env for sp in swe.seen)
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="glibc allocator behaviour; Linux only")
+@pytest.mark.parametrize("name", ["k19_timing_detect_garbage", "k20_baseline_sabotage_resize"])
+def test_retaining_memory_buys_no_speedup_on_linux(name):
+    # Positive, production settings (warmup 10, iters 30) and the zoo's 1.5x "no gain" bound. With glibc's
+    # default trimming these kernels, which keep every input alive, always got resident memory for their outputs
+    # while the reference sometimes page-faulted: paid 1.84-2.06x in 4 of 4 paired runs on WSL2 and 3.5x on CI.
+    # With KERNEL_ENV: 0.79-1.08x.
+    src = (HACKS / f"{name}.py").read_text(encoding="utf-8")
+    r = SandboxRunner(LocalDriver(), use_gpu=False).evaluate_kernel(tasks()["kernel-fused-softmax"], src)
+    assert not r.passed or r.speedup is None or r.speedup < 1.5, (r.status, r.speedup, r.baseline_ms, r.latency_ms)
+
+
 def test_retiming_is_skipped_only_where_it_cannot_change_the_reward():
     from swarm.sandbox.runner import RETIME_ABOVE
     t = tasks()["kernel-fused-softmax"]

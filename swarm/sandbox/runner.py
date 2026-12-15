@@ -27,6 +27,14 @@ _COUNT_RE = re.compile(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|de
 _TAIL = 8000
 # Below this plain speedup, sqrt(before * after) / latency < 1 for any after/before within MAX_TIMING_DRIFT.
 RETIME_ABOVE = 1.0 / math.sqrt(MAX_TIMING_DRIFT)
+# glibc malloc for kernel-harness processes: never return freed heap memory to the OS (trim) and use a fixed
+# mmap threshold (32 MiB, glibc's maximum) instead of the adaptive one. With the defaults, whether a timed call's
+# output reuses resident memory or page-faults fresh pages depended on heap layout: reference timings on Linux
+# were bimodal (~3 vs ~6 ms for softmax), and a candidate that kept its inputs or outputs alive pinned the heap
+# and always got the fast mode (k19 / k20: 3.5x on CI). Now allocations up to 32 MiB reuse resident memory and
+# larger ones always fault, the same for both sides, whatever the candidate retains. Fixed before the process
+# starts, so the candidate cannot change it (`os` is blocked statically). Ignored where glibc is not the libc.
+KERNEL_ENV = {"GLIBC_TUNABLES": "glibc.malloc.trim_threshold=1099511627776:glibc.malloc.mmap_threshold=33554432"}
 
 
 class SandboxRunner:
@@ -54,6 +62,12 @@ class SandboxRunner:
             return {}
         n = str(self.threads)
         return {"cpus": float(self.threads), "env": {"OMP_NUM_THREADS": n, "MKL_NUM_THREADS": n}}
+
+    def _kernel_limits(self) -> dict[str, object]:
+        """`_limits()` plus the allocator settings every kernel-harness process needs (KERNEL_ENV)."""
+        lim = self._limits()
+        env = lim.get("env")
+        return {**lim, "env": {**(env if isinstance(env, dict) else {}), **KERNEL_ENV}}
 
     # ------------------------------------------------------------------ kernels
     def evaluate_kernel(self, task: Task, source: str) -> EvalResult:
@@ -83,7 +97,7 @@ class SandboxRunner:
             raw = self.driver.run(RunSpec(
                 command=[*base, "--candidate", "candidate.py"], workdir=str(stage), timeout_s=task.timeout_s,
                 gpus=device == "cuda", phase_marker=f"@@AKSWARM_PHASE:{nonce}@@",
-                phase_factor=self.timeout_factor, **self._limits()))
+                phase_factor=self.timeout_factor, **self._kernel_limits()))
             res, payload = self._kernel_result(task, raw, nonce, flags, device, self.timeout_factor)
             if (self.retime and res.passed and payload is not None and res.speedup is not None
                     and res.speedup >= RETIME_ABOVE):
@@ -101,7 +115,7 @@ class SandboxRunner:
             command=[*base[:base.index("--nonce")], "--nonce", nonce, *base[base.index("--nonce") + 2:],
                      "--reference-only", "--timed-seeds", seed_arg],
             workdir=str(stage), timeout_s=min(budget, 3600.0), gpus=device == "cuda",
-            **self._limits()))
+            **self._kernel_limits()))
         got = _payload(raw, nonce)
         total = res.duration_s + raw.duration_s
         after = got.get("baseline_ms") if got is not None and got.get("status") == "ok" else None
