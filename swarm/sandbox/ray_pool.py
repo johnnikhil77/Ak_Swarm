@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from typing import Any, Literal
 
 import ray
@@ -20,12 +21,20 @@ class DriverConfig(BaseModel):
     kind: Literal["local", "docker"] = "docker"
     image: str = "akswarm-sandbox"
     use_gpu: bool | None = None
+    # torch/OpenMP threads per evaluation. None in EvalPool means cores // actors (see `threads_per_eval`).
+    threads: int | None = Field(default=None, ge=1)
 
 
 class EvalRequest(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     task: Task
     payload: str = Field(description="kernel source (KERNEL) or unified diff (SWE)")
+
+
+def threads_per_eval(num_actors: int, cores: int | None = None) -> int:
+    """Split the host's logical cores between concurrent evaluations, at least one thread each. Without a
+    cap every evaluation starts a thread per core, and 8 actors on 12 cores ran ~80 threads and timed out."""
+    return max(1, (cores if cores is not None else os.cpu_count() or 1) // num_actors)
 
 
 def build_driver(cfg: DriverConfig) -> IsolationDriver:
@@ -35,7 +44,7 @@ def build_driver(cfg: DriverConfig) -> IsolationDriver:
 @ray.remote(max_restarts=2)
 class EvaluatorActor:
     def __init__(self, cfg: DriverConfig) -> None:
-        self.runner = SandboxRunner(build_driver(cfg), use_gpu=cfg.use_gpu)
+        self.runner = SandboxRunner(build_driver(cfg), use_gpu=cfg.use_gpu, threads=cfg.threads)
 
     def evaluate(self, req: EvalRequest) -> EvalResult:
         fn = self.runner.evaluate_kernel if req.task.kind.value == "kernel" else self.runner.evaluate_swe
@@ -55,6 +64,8 @@ class EvalPool:
             self._owns_ray = True
         else:
             self._owns_ray = False
+        if cfg.threads is None:
+            cfg = cfg.model_copy(update={"threads": threads_per_eval(num_actors)})
         self.cfg, self.gpus = cfg, gpus_per_actor
         self.actors = [self._spawn() for _ in range(num_actors)]
 

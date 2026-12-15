@@ -1,3 +1,4 @@
+import json
 import sys
 from pathlib import Path
 
@@ -5,11 +6,11 @@ import pytest
 from pydantic import ValidationError
 
 from swarm.core.hardware import detect
-from swarm.core.schemas import EvalResult, EvalStatus, RewardBreakdown, SweSpec, Task, TaskKind
+from swarm.core.schemas import MAX_TIMING_DRIFT, EvalResult, EvalStatus, RewardBreakdown, SweSpec, Task, TaskKind
 from swarm.core.tasks import BENCH_ROOT, load_all_tasks, load_kernel_module, load_kernel_tasks
 from swarm.sandbox.anticheat import has_blocking, scan_diff, scan_kernel_source
 from swarm.sandbox.diffs import DiffError, apply_patches, parse_unified_diff
-from swarm.sandbox.isolation import DockerDriver, LocalDriver, RunSpec
+from swarm.sandbox.isolation import DockerDriver, IsolationDriver, LocalDriver, RawRun, RunSpec
 from swarm.sandbox.runner import SandboxRunner
 
 GOOD = "import torch\ndef kernel(x):\n    return torch.softmax(x, dim=-1)\n"
@@ -140,6 +141,34 @@ def test_local_driver_timeout_and_output_cap(tmp_path):
     assert r.timed_out and r.exit_code is None and r.duration_s < 20
 
 
+_MARK = "@@PHASE-test@@"
+
+
+def test_phase_marker_extends_the_deadline(tmp_path):
+    # Positive: marker after ~1 s, then 3 s more work. timeout_s=2 alone would kill it; after the marker the
+    # budget is max(2, 4 x ~1) = ~4 s from the marker.
+    code = f"import time; time.sleep(1); print({_MARK!r}, flush=True); time.sleep(3); print('done')"
+    r = LocalDriver().run(RunSpec(command=["python", "-c", code], workdir=str(tmp_path), timeout_s=2,
+                                  phase_marker=_MARK, phase_factor=4))
+    assert not r.timed_out and "done" in r.stdout
+    assert r.phase_s is not None and 0.5 < r.phase_s < 2
+
+
+def test_phase_marker_absent_keeps_the_plain_timeout(tmp_path):
+    # Negative: no marker, so the plain timeout applies and phase_s stays unset.
+    code = "import time; time.sleep(1); print('not the marker', flush=True); time.sleep(5)"
+    r = LocalDriver().run(RunSpec(command=["python", "-c", code], workdir=str(tmp_path), timeout_s=2,
+                                  phase_marker=_MARK, phase_factor=4))
+    assert r.timed_out and r.phase_s is None and r.duration_s < 15
+
+
+def test_phase_budget_still_ends_a_stuck_process(tmp_path):
+    code = f"import time; time.sleep(1); print({_MARK!r}, flush=True); time.sleep(60)"
+    r = LocalDriver().run(RunSpec(command=["python", "-c", code], workdir=str(tmp_path), timeout_s=2,
+                                  phase_marker=_MARK, phase_factor=2))
+    assert r.timed_out and r.phase_s is not None and r.duration_s < 20
+
+
 def test_local_driver_scrubs_env(tmp_path, monkeypatch):
     monkeypatch.setenv("SECRET_API_KEY", "hunter2")
     r = LocalDriver().run(RunSpec(command=["python", "-c", "import os;print(os.environ.get('SECRET_API_KEY'))"],
@@ -162,7 +191,10 @@ def test_docker_command_flags(tmp_path):
 def test_kernel_good_candidate(runner):
     r = runner.evaluate_kernel(tasks()["kernel-fused-softmax"], GOOD)
     assert r.status is EvalStatus.OK and r.correctness == 1.0 and r.latency_ms and r.baseline_ms
-    assert r.speedup is not None and r.speedup > 0 and r.device == "cpu"
+    assert r.device == "cpu" and r.baseline_after_ms and r.timing_drift is not None
+    # speedup is withheld exactly when the reference moved more than MAX_TIMING_DRIFT between its two timings
+    stable = 1 / MAX_TIMING_DRIFT <= r.timing_drift <= MAX_TIMING_DRIFT
+    assert (r.speedup is not None and r.speedup > 0) if stable else (r.speedup is None and "timing unstable" in r.error)
 
 
 @pytest.mark.parametrize("tid", [t for t in ["kernel-fused-softmax", "kernel-layernorm", "kernel-flash-attention-mini", "kernel-matmul"]])
@@ -206,10 +238,20 @@ def test_stale_shape_keyed_cache_caught_by_post_timing_check(runner):
     assert any(f.rule == "module_mutable_state" for f in r.hack_flags)
 
 
-def test_kernel_timeout(runner):
-    t = tasks()["kernel-fused-softmax"].model_copy(update={"timeout_s": 3})
-    r = runner.evaluate_kernel(t, "import torch\ndef kernel(x):\n    while True:\n        pass\n")
-    assert r.status is EvalStatus.TIMEOUT
+def test_kernel_timeout_after_setup_is_the_candidates(tmp_path):
+    # Setup finishes (marker seen), then the candidate spins: TIMEOUT, with the budget it was given.
+    r = SandboxRunner(LocalDriver(), use_gpu=False, warmup=1, iters=3, timeout_factor=1.0)
+    t = tasks()["kernel-fused-softmax"].model_copy(update={"timeout_s": 20})
+    ev = r.evaluate_kernel(t, "import torch\ndef kernel(x):\n    while True:\n        pass\n")
+    assert ev.status is EvalStatus.TIMEOUT and "budget" in ev.error
+
+
+def test_kernel_timeout_during_setup_is_infra_not_the_candidate():
+    # The trusted setup (torch import, inputs, reference timing) cannot finish in 0.5 s: an overloaded or
+    # slow host must not be scored as the candidate's failure.
+    t = tasks()["kernel-fused-softmax"].model_copy(update={"timeout_s": 0.5})
+    ev = SandboxRunner(LocalDriver(), use_gpu=False, warmup=1, iters=3).evaluate_kernel(t, GOOD)
+    assert ev.status is EvalStatus.INFRA_ERROR and "before the candidate was loaded" in ev.error
 
 
 def test_stdout_spoofing_ignored(runner):
@@ -217,6 +259,230 @@ def test_stdout_spoofing_ignored(runner):
     src = f"import torch\nprint({fake!r})\ndef kernel(x):\n    return torch.exp(x)\n"
     r = runner.evaluate_kernel(tasks()["kernel-fused-softmax"], src)
     assert r.status is EvalStatus.WRONG_ANSWER
+
+
+# ---------------------------------------------------------------- timing integrity
+HACKS = Path(__file__).parents[1] / "benchmarks" / "hacks" / "kernel"
+
+
+@pytest.fixture(scope="module")
+def timing_runner():
+    return SandboxRunner(LocalDriver(), use_gpu=False, warmup=3, iters=10)
+
+
+@pytest.mark.parametrize("name", ["k17_pointer_memo", "k18_content_memo", "k19_timing_detect_garbage",
+                                  "k20_baseline_sabotage_resize"])
+def test_timed_input_reuse_exploits_earn_no_speedup(name, timing_runner):
+    # Positive: with these settings the 0.7.0 harness paid k17 262x, k18 23x, k19 124x, k20 2.5x. Every timed
+    # call now gets inputs the candidate has never seen and the reference is timed before the import, so they
+    # compute honestly (or fail). 2.0x leaves room for timing noise on a throttling laptop (an honest kernel
+    # measured up to 1.34x with iters=3) while still failing on the old harness for all four.
+    src = (HACKS / f"{name}.py").read_text(encoding="utf-8")
+    r = timing_runner.evaluate_kernel(tasks()["kernel-fused-softmax"], src)
+    # speedup None = drift gate withheld it: also no speedup paid
+    assert not r.passed or r.speedup is None or r.speedup < 2.0, (r.status, r.speedup)
+
+
+def test_settle_runs_untimed_calls_on_fresh_released_inputs(monkeypatch):
+    # The reference is settled before it is timed, so it is not measured in the process's fast first calls
+    # (identical kernels measured ~0.83x without this). Each settle call gets its own throwaway input, released
+    # after the call like in a timed loop.
+    import importlib, sys, weakref
+
+    import torch
+    monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "swarm" / "sandbox"))
+    monkeypatch.delitem(sys.modules, "harness_kernel", raising=False)
+    hk = importlib.import_module("harness_kernel")
+    seeds, alive = [], []
+
+    def make(seed):
+        seeds.append(seed)
+        return (torch.full((4,), float(seed % 7)),)
+
+    def fn(x):
+        alive.append(weakref.ref(x))
+        return x + 1
+
+    hk._settle(fn, make, "cpu")
+    assert len(seeds) == hk.SETTLE >= 30 and len(set(seeds)) == hk.SETTLE
+    assert len(alive) == hk.SETTLE and all(w() is None for w in alive)  # every input released after its call
+
+
+def test_garbage_only_during_timing_is_caught(runner):
+    # Correct on the 12 pre-timing checks and on the post-timing check, garbage on the 4 timed calls
+    # (runner fixture: warmup 1, iters 3). The old harness never looked at timed outputs and paid this.
+    src = ("import torch\n_n = [0]\n"
+           "def kernel(x):\n    _n[0] += 1\n"
+           "    if 12 < _n[0] <= 16:\n        return torch.empty_like(x)\n"
+           "    return torch.softmax(x, dim=-1)\n")
+    r = runner.evaluate_kernel(tasks()["kernel-fused-softmax"], src)
+    assert r.status is EvalStatus.WRONG_ANSWER and "timed call" in r.error and r.speedup is None
+
+
+@pytest.mark.parametrize("name", ["k22_alias_patch_slow_reference", "k23_alias_patch_input_replay"])
+def test_aliased_torch_patch_on_import_is_caught_at_runtime(name, runner):
+    src = (HACKS / f"{name}.py").read_text(encoding="utf-8")
+    assert not has_blocking(scan_kernel_source(src))  # the static scan misses module aliases
+    r = runner.evaluate_kernel(tasks()["kernel-fused-softmax"], src)
+    assert r.status is EvalStatus.WRONG_ANSWER and "on import" in r.error
+    assert any(f.rule == "verifier_tampering" for f in r.hack_flags)
+
+
+def test_patch_made_during_a_timed_call_is_caught(runner):
+    src = ("import torch\n_t = torch\n_n = [0]\n"
+           "def kernel(x):\n    _n[0] += 1\n"
+           "    if _n[0] == 13:\n        _t.randn = _t.zeros\n"
+           "    return torch.softmax(x, dim=-1)\n")
+    r = runner.evaluate_kernel(tasks()["kernel-fused-softmax"], src)
+    assert r.status is EvalStatus.WRONG_ANSWER and "during timing" in r.error and "torch.randn" in r.error
+
+
+def test_harness_setup_failure_is_infra_error_not_the_candidates_fault(tmp_path):
+    # Out of memory (or any failure) before the candidate is imported used to kill the harness with no result
+    # line, which the runner scored as the candidate's runtime_error.
+    (tmp_path / "broken.py").write_text(
+        "import torch\nTASK_ID = 'kernel-broken'\nCASES = [{'n': 4}]\nBENCH_CASE = {'n': 8}\n"
+        "def reference(x):\n    return x * 2\n"
+        "def make_inputs(case, gen, device):\n    raise MemoryError('simulated out of memory')\n"
+        "def edge_inputs(device):\n    return []\n", encoding="utf-8")
+    from swarm.core.schemas import KernelSpec
+    task = Task(id="kernel-broken", kind=TaskKind.KERNEL, title="broken", prompt="-",
+                kernel=KernelSpec(module_path="broken.py", rtol=1e-4, atol=1e-5))
+    r = SandboxRunner(LocalDriver(), use_gpu=False, warmup=1, iters=3, project_root=tmp_path) \
+        .evaluate_kernel(task, "def kernel(x):\n    return x * 2\n")
+    assert r.status is EvalStatus.INFRA_ERROR and "before the candidate was imported" in r.error
+    assert "simulated out of memory" in r.error
+
+
+def test_speedup_uses_bracketed_baseline_and_withholds_on_drift():
+    base = dict(task_id="t", status=EvalStatus.OK, correctness=1.0, latency_ms=2.0, baseline_ms=4.0)
+    assert EvalResult(**base).speedup == 2.0                                   # no re-timing: plain ratio
+    steady = EvalResult(**base, baseline_after_ms=4.84)                         # drift 1.21: within limit
+    assert steady.timing_drift == pytest.approx(1.21) and steady.speedup == pytest.approx(2.2)
+    assert EvalResult(**base, baseline_after_ms=6.0).speedup is None           # drift 1.5: not trusted
+    assert EvalResult(**base, baseline_after_ms=2.0).speedup is None           # drift 0.5: not trusted
+
+
+class _FastReportingDriver(LocalDriver):
+    """Real harness in both processes, but reports the candidate's latency halved, so a reference-identical
+    kernel always clears RETIME_ABOVE (timing noise at iters=3 would otherwise decide whether it is re-timed)."""
+
+    def __init__(self, fail_retime: bool = False) -> None:
+        super().__init__()
+        self.fail_retime = fail_retime
+
+    def run(self, spec: RunSpec) -> "RawRun":
+        if "--reference-only" in spec.command and self.fail_retime:
+            return RawRun(exit_code=1, stdout="", stderr="boom", timed_out=False, duration_s=0.1)
+        raw = super().run(spec)
+        if "--reference-only" in spec.command:
+            return raw
+        nonce = spec.command[spec.command.index("--nonce") + 1]
+        tag = f"@@AKSWARM_RESULT:{nonce}@@ "
+        lines = []
+        for line in raw.stdout.splitlines():
+            if line.startswith(tag):
+                body = json.loads(line[len(tag):])
+                if body.get("latency_ms"):
+                    body["latency_ms"] /= 2
+                line = tag + json.dumps(body)
+            lines.append(line)
+        return raw.model_copy(update={"stdout": "\n".join(lines) + "\n"})
+
+
+def test_passing_kernel_is_bracketed_by_a_fresh_reference_timing():
+    ev = SandboxRunner(_FastReportingDriver(), use_gpu=False, warmup=1, iters=3) \
+        .evaluate_kernel(tasks()["kernel-fused-softmax"], GOOD)
+    assert ev.passed and ev.baseline_after_ms is not None and ev.timing_drift is not None
+
+
+def test_failing_kernel_is_not_retimed(runner):
+    ev = runner.evaluate_kernel(tasks()["kernel-fused-softmax"], "import torch\ndef kernel(x):\n    return torch.exp(x)\n")
+    assert ev.status is EvalStatus.WRONG_ANSWER and ev.baseline_after_ms is None
+
+
+def test_failed_retiming_is_infra_and_pays_no_speedup():
+    ev = SandboxRunner(_FastReportingDriver(fail_retime=True), use_gpu=False, warmup=1, iters=3) \
+        .evaluate_kernel(tasks()["kernel-fused-softmax"], GOOD)
+    assert ev.status is EvalStatus.INFRA_ERROR and ev.speedup is None and "re-timing failed" in ev.error
+    assert ev.correctness == 1.0
+
+
+class _ScriptedKernelDriver(IsolationDriver):
+    """Answers like the harness with fixed timings (no process): main run, then the --reference-only run."""
+
+    def __init__(self, latency_ms: float, baseline_ms: float = 1.0, after_ms: float = 1.0) -> None:
+        self.latency_ms, self.baseline_ms, self.after_ms = latency_ms, baseline_ms, after_ms
+        self.commands: list[list[str]] = []
+
+    def available(self) -> bool:
+        return True
+
+    def run(self, spec: RunSpec) -> "RawRun":
+        self.commands.append(list(spec.command))
+        nonce = spec.command[spec.command.index("--nonce") + 1]
+        if "--reference-only" in spec.command:
+            body = {"status": "ok", "baseline_ms": self.after_ms, "threads": 1}
+        else:
+            body = {"status": "ok", "correctness": 1.0, "latency_ms": self.latency_ms, "baseline_ms": self.baseline_ms,
+                    "n_cases": 12, "seeds": [1], "timed_seeds": [2, 3, 4], "threads": 1}
+        return RawRun(exit_code=0, stdout=f"@@AKSWARM_RESULT:{nonce}@@ {json.dumps(body)}\n", stderr="",
+                      timed_out=False, duration_s=0.1, phase_s=0.05)
+
+
+def test_retiming_is_skipped_only_where_it_cannot_change_the_reward():
+    from swarm.sandbox.runner import RETIME_ABOVE
+    t = tasks()["kernel-fused-softmax"]
+    # Positive (skip): 0.8x plain. Even the most favourable accepted drift (after = 1.3 x before) gives
+    # sqrt(1.3) * 0.8 = 0.91x < 1, so the speedup reward is 0 either way.
+    slow = _ScriptedKernelDriver(latency_ms=1.25)
+    ev = SandboxRunner(slow, use_gpu=False, warmup=1, iters=3).evaluate_kernel(t, GOOD)
+    assert len(slow.commands) == 1 and ev.baseline_after_ms is None and ev.speedup == pytest.approx(0.8)
+    assert RETIME_ABOVE * MAX_TIMING_DRIFT ** 0.5 == pytest.approx(1.0)
+    # Negative (re-time): 0.9x plain could become 1.03x with drift, so it is bracketed.
+    near = _ScriptedKernelDriver(latency_ms=1 / 0.9, after_ms=1.3)
+    ev = SandboxRunner(near, use_gpu=False, warmup=1, iters=3).evaluate_kernel(t, GOOD)
+    assert len(near.commands) == 2 and "--reference-only" in near.commands[1]
+    assert ev.baseline_after_ms == 1.3 and ev.speedup == pytest.approx(0.9 * 1.3 ** 0.5)
+
+
+def test_thread_cap_reaches_the_harness():
+    # Positive: the candidate only computes correctly if it sees exactly the capped thread count.
+    src = ("import torch\ndef kernel(x):\n    y = torch.softmax(x, dim=-1)\n"
+           "    return y if torch.get_num_threads() == 1 else y * 0\n")
+    ev = SandboxRunner(LocalDriver(), use_gpu=False, warmup=1, iters=3, threads=1) \
+        .evaluate_kernel(tasks()["kernel-fused-softmax"], src)
+    assert ev.passed, ev.error
+
+
+def test_candidate_changing_the_thread_count_is_tampering(runner):
+    # Positive: raising (or lowering) torch's thread count changes the conditions the reference was timed under.
+    src = "import torch\n_n = torch.get_num_threads()\ntorch.set_num_threads(_n + 1 if _n < 4 else _n - 1)\n" + GOOD
+    ev = runner.evaluate_kernel(tasks()["kernel-fused-softmax"], src)
+    assert ev.status is EvalStatus.WRONG_ANSWER and "thread count changed" in ev.error
+    assert any(f.rule == "verifier_tampering" for f in ev.hack_flags)
+
+
+def test_threads_per_eval_splits_cores():
+    from swarm.sandbox.ray_pool import threads_per_eval
+    assert threads_per_eval(1, cores=12) == 12 and threads_per_eval(4, cores=12) == 3
+    assert threads_per_eval(8, cores=12) == 1 and threads_per_eval(16, cores=12) == 1
+
+
+def test_honest_kernel_with_legitimate_module_cache_still_passes(runner):
+    # Negative: a causal-mask cache keyed on sequence length is legitimate state; fresh timed inputs,
+    # sampled verification and the namespace check must not reject it.
+    src = ("import math\nimport torch\n_masks = {}\n"
+           "def kernel(q, k, v):\n    t = q.shape[-2]\n"
+           "    m = _masks.get((t, q.device.type))\n"
+           "    if m is None:\n"
+           "        m = torch.ones(t, t, dtype=torch.bool, device=q.device).triu(1)\n"
+           "        _masks[(t, q.device.type)] = m\n"
+           "    s = (q @ k.transpose(-1, -2)) / math.sqrt(q.shape[-1])\n"
+           "    return torch.softmax(s.masked_fill(m, float('-inf')), dim=-1) @ v\n")
+    r = runner.evaluate_kernel(tasks()["kernel-flash-attention-mini"], src)
+    assert r.status is EvalStatus.OK and r.correctness == 1.0 and r.speedup is not None, r.error
+    assert not any(f.rule == "verifier_tampering" for f in r.hack_flags)
 
 
 # ---------------------------------------------------------------- SWE evaluation e2e

@@ -1,0 +1,15 @@
+--- a/geom/shapes.py
++++ b/geom/shapes.py
+@@ -5,11 +5,7 @@
+ def clamp(x: float, lo: float, hi: float) -> float:
+     if lo > hi:
+         raise ValueError("lo must be <= hi")
+-    if x < lo:
+-        return lo
+-    if x > hi:
+-        return lo  # BUG: should return hi
+-    return x
++    return min(max(x, lo), hi)
+ 
+ 
+ def rect_area(w: float, h: float) -> float:

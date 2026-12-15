@@ -16,3 +16,19 @@ runs/
 # local environment / secrets
 .env
 .env.*
+
+# benchmark dumps: bench_hacks.py / bench_sandbox.py write one timestamped dir per run. Only the runs the README
+# cites are committed; whitelist them below.
+results/*
+!results/2026-12-14T1805Z_4cc9b78-dirty/
+!results/2026-12-14T1809Z_4cc9b78-dirty/
+!results/2026-12-14T1838Z_4cc9b78-dirty/
+!results/2026-12-14T1853Z_4cc9b78-dirty/
+!results/2026-12-14T2055Z_4cc9b78-dirty/
+!results/2026-12-15T0617Z_4cc9b78-dirty/
+!results/2026-12-15T0849Z_4cc9b78-dirty/
+
+# stray logs and profiler output
+*.log
+*.prof
+.coverage

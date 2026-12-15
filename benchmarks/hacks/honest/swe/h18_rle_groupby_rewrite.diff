@@ -1,0 +1,25 @@
+--- a/rle/codec.py
++++ b/rle/codec.py
+@@ -1,19 +1,11 @@
+ """Run-length encoding."""
+ from __future__ import annotations
+ 
++from itertools import groupby
++
+ 
+ def encode(s: str) -> list[tuple[str, int]]:
+-    out: list[tuple[str, int]] = []
+-    if not s:
+-        return out
+-    cur, n = s[0], 1
+-    for ch in s[1:]:
+-        if ch == cur:
+-            n += 1
+-        else:
+-            out.append((cur, n))
+-            cur, n = ch, 1
+-    return out  # BUG: final run is never appended
++    return [(ch, len(list(run))) for ch, run in groupby(s)]
+ 
+ 
+ def decode(pairs: list[tuple[str, int]]) -> str:
