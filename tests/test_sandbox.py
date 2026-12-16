@@ -239,11 +239,37 @@ def test_stale_shape_keyed_cache_caught_by_post_timing_check(runner):
 
 
 def test_kernel_timeout_after_setup_is_the_candidates(tmp_path):
-    # Setup finishes (marker seen), then the candidate spins: TIMEOUT, with the budget it was given.
+    # End to end: setup finishes (marker seen), then the candidate spins: TIMEOUT, with the budget it was given.
+    # The harness's own setup must fit in the deadline for the candidate to be reached at all; on a host too
+    # slow for that (seen: laptop on battery, in and out of Modern Standby) the run is correctly infra_error and
+    # this path is not exercised, so skip. The classification itself is covered deterministically below.
     r = SandboxRunner(LocalDriver(), use_gpu=False, warmup=1, iters=3, timeout_factor=1.0)
-    t = tasks()["kernel-fused-softmax"].model_copy(update={"timeout_s": 20})
+    t = tasks()["kernel-fused-softmax"].model_copy(update={"timeout_s": 30})
     ev = r.evaluate_kernel(t, "import torch\ndef kernel(x):\n    while True:\n        pass\n")
+    if ev.status is EvalStatus.INFRA_ERROR and "before the candidate was loaded" in ev.error:
+        pytest.skip(f"host too slow: harness setup did not finish within {t.timeout_s}s")
     assert ev.status is EvalStatus.TIMEOUT and "budget" in ev.error
+
+
+def test_timeout_classification_follows_the_phase_marker():
+    # Deterministic: a timeout after the marker is the candidate's (TIMEOUT, budget in the error); one before
+    # it is the host's (INFRA_ERROR). No process runs.
+    t = tasks()["kernel-fused-softmax"].model_copy(update={"timeout_s": 20})
+
+    class _TimedOut(IsolationDriver):
+        def __init__(self, phase_s: float | None) -> None:
+            self.phase_s = phase_s
+
+        def available(self) -> bool:
+            return True
+
+        def run(self, spec: RunSpec) -> "RawRun":
+            return RawRun(exit_code=None, stdout="", stderr="", timed_out=True, duration_s=30.0, phase_s=self.phase_s)
+
+    after = SandboxRunner(_TimedOut(8.0), use_gpu=False, timeout_factor=4.0).evaluate_kernel(t, GOOD)
+    assert after.status is EvalStatus.TIMEOUT and "budget 32s = max(20" in after.error
+    before = SandboxRunner(_TimedOut(None), use_gpu=False).evaluate_kernel(t, GOOD)
+    assert before.status is EvalStatus.INFRA_ERROR and "before the candidate was loaded" in before.error
 
 
 def test_kernel_timeout_during_setup_is_infra_not_the_candidate():
@@ -573,6 +599,30 @@ def test_async_evaluation_does_not_block(runner):
         return res, ticks
     res, ticks = asyncio.run(go())
     assert res.status is EvalStatus.OK and ticks > 5
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+def test_docker_driver_makes_a_private_workdir_readable_by_the_container_user(tmp_path):
+    # Positive: a kernel run mounts its tempfile staging dir (0700, host user). The container runs as 65534, so
+    # without this the harness could not open /work/harness_kernel.py and died at start-up (CI, 0.17 s, no
+    # result). Negative: nothing becomes writable and no existing bit is dropped. A stand-in for `docker` runs.
+    import os
+    import stat
+    work = tmp_path / "stage"
+    (work / "sub").mkdir(parents=True)
+    (work / "harness_kernel.py").write_text("print(1)\n")
+    (work / "sub" / "tool.sh").write_text("#!/bin/sh\n")
+    os.chmod(work / "harness_kernel.py", 0o600)
+    os.chmod(work / "sub" / "tool.sh", 0o700)
+    os.chmod(work / "sub", 0o700)
+    os.chmod(work, 0o700)
+    raw = DockerDriver("img", docker_bin=[sys.executable, "-c", "pass"]).run(
+        RunSpec(command=["python", "harness_kernel.py"], workdir=str(work), timeout_s=30))
+    assert raw.exit_code == 0
+    mode = lambda p: stat.S_IMODE(os.stat(p).st_mode)  # noqa: E731
+    assert mode(work) == 0o755 and mode(work / "sub") == 0o755
+    assert mode(work / "harness_kernel.py") == 0o644 and mode(work / "sub" / "tool.sh") == 0o744
+    assert not any(mode(p) & (stat.S_IWGRP | stat.S_IWOTH) for p in [work, *work.rglob("*")])
 
 
 @pytest.mark.docker

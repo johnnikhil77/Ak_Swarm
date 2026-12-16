@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import shutil
 import signal
+import stat
 import subprocess
 import sys
 import threading
@@ -169,6 +170,30 @@ class LocalDriver(IsolationDriver):
         return _execute(argv, env, spec.workdir, spec, self.cap, self._kill_tree)
 
 
+_DIR_READ = stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH
+_FILE_READ = stat.S_IRGRP | stat.S_IROTH
+
+
+def grant_container_read(root: str) -> None:
+    """Let the container's fixed unprivileged user (65534) read a bind-mounted workdir. A kernel run mounts its
+    tempfile staging dir, which POSIX creates 0700 for the host user, so uid 65534 could not even enter /work
+    and the harness died at start-up with no result (seen on Linux CI; Docker Desktop on Windows does not apply
+    host permissions to bind mounts). Only adds read (files) and read+traverse (dirs) for group and others; never
+    removes a bit and never grants write: the mount is read-only anyway. The staged files (harness, task module,
+    candidate source) are then readable by other host users while the evaluation runs."""
+    def add(path: str, bits: int) -> None:
+        mode = stat.S_IMODE(os.stat(path).st_mode)
+        if mode | bits != mode:
+            os.chmod(path, mode | bits)
+
+    add(root, _DIR_READ)
+    for d, dirs, files in os.walk(root):
+        for x in dirs:
+            add(os.path.join(d, x), _DIR_READ)
+        for x in files:
+            add(os.path.join(d, x), _FILE_READ)
+
+
 class DockerDriver(IsolationDriver):
     name = "docker"
     is_security_boundary = True
@@ -210,4 +235,6 @@ class DockerDriver(IsolationDriver):
             subprocess.run([*self.docker, "kill", name], capture_output=True, timeout=30)
             proc.kill()
 
+        if spec.workdir:
+            grant_container_read(spec.workdir)
         return _execute(self.build_command(spec, name), None, None, spec, self.cap, kill)
