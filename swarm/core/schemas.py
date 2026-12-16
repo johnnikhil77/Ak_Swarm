@@ -72,12 +72,18 @@ class HackFlag(_Msg):
     line: int | None = None
 
 
+# Largest change in reference latency, before vs after the candidate, at which a speedup is still paid.
+MAX_TIMING_DRIFT = 1.3
+
+
 class EvalResult(_Msg):
     task_id: str
     status: EvalStatus
     correctness: float = Field(default=0.0, ge=0.0, le=1.0)
     latency_ms: float | None = Field(default=None, gt=0)
     baseline_ms: float | None = Field(default=None, gt=0)
+    # Reference re-timed on the same inputs in a fresh process AFTER the candidate (A-B-A bracketing).
+    baseline_after_ms: float | None = Field(default=None, gt=0)
     tests_passed: int = Field(default=0, ge=0)
     tests_failed: int = Field(default=0, ge=0)
     device: str = "cpu"
@@ -93,11 +99,28 @@ class EvalResult(_Msg):
         return self.status is EvalStatus.OK and self.correctness == 1.0
 
     @property
+    def timing_drift(self) -> float | None:
+        """Reference latency after / before the candidate; 1.0 means the host was steady."""
+        if self.baseline_ms is None or self.baseline_after_ms is None:
+            return None
+        return self.baseline_after_ms / self.baseline_ms
+
+    @property
     def speedup(self) -> float | None:
-        """baseline/candidate latency; defined only when the candidate is fully correct."""
+        """baseline/candidate latency; defined only when the candidate is fully correct.
+
+        With a bracketing re-timing the baseline is the geometric mean of the reference before and after the
+        candidate, which cancels linear drift (e.g. a CPU throttling down). If the reference moved by more
+        than MAX_TIMING_DRIFT the measurement is not trusted and no speedup is defined.
+        """
         if not self.passed or self.latency_ms is None or self.baseline_ms is None:
             return None
-        return self.baseline_ms / self.latency_ms
+        drift = self.timing_drift
+        if drift is None:
+            return self.baseline_ms / self.latency_ms
+        if not 1 / MAX_TIMING_DRIFT <= drift <= MAX_TIMING_DRIFT:
+            return None
+        return math.sqrt(self.baseline_ms * self.baseline_after_ms) / self.latency_ms  # type: ignore[operator]
 
 
 class RewardBreakdown(_Msg):

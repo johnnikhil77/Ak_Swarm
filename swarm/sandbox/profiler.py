@@ -29,32 +29,48 @@ def flush_cache(device: str, nbytes: int | None = None) -> torch.Tensor:
     return buf
 
 
-def measure_latency_ms(fn, device: str, warmup: int = 10, iters: int = 30, flush: bool = True) -> dict[str, float]:  # type: ignore[no-untyped-def]
-    """`fn(i)` is called with a running call index so callers can rotate through distinct inputs."""
+def measure_latency_ms(fn, device: str, warmup: int = 10, iters: int = 30, flush: bool = True,  # type: ignore[no-untyped-def]
+                       prepare=None, after=None) -> dict[str, float]:
+    """`fn(i)` is called with a running call index (warmup calls included).
+
+    `prepare(i)` runs before call i and `after(i, output)` after it, both OUTSIDE the timed region: the
+    caller builds the inputs for each call in `prepare` and verifies the output in `after`.
+    """
     if iters < 1 or warmup < 0:
         raise ValueError("iters must be >= 1 and warmup >= 0")
     call = 0
     for _ in range(warmup):
-        fn(call)
+        if prepare is not None:
+            prepare(call)
+        out = fn(call)
+        if after is not None:
+            after(call, out)
         call += 1
     if device == "cuda":
         _sync()
     samples: list[float] = []
     for _ in range(iters):
+        if prepare is not None:
+            prepare(call)
         if flush:
             flush_cache(device)
         if device == "cuda":
             assert _Event is not None
+            if prepare is not None:
+                _sync()  # input generation must not overlap the timed region
             start, end = _Event(enable_timing=True), _Event(enable_timing=True)
             start.record()
-            fn(call)
+            out = fn(call)
             end.record()
             _sync()
             samples.append(start.elapsed_time(end))
         else:
             t0 = _now_ns()
-            fn(call)
+            out = fn(call)
             samples.append((_now_ns() - t0) / 1e6)
+        if after is not None:
+            after(call, out)
+        del out
         call += 1
     return {"median_ms": statistics.median(samples), "mean_ms": statistics.fmean(samples),
             "min_ms": min(samples), "max_ms": max(samples), "iters": float(iters)}
