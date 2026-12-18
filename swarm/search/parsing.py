@@ -18,7 +18,7 @@ class ParsedCompletion(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
     think: str = ""
     code: str = ""
-    format_ok: bool = False      # strict: one closed <think> block first, then exactly the expected artifact
+    format_ok: bool = False  # strict: one closed <think> block first, then exactly the expected artifact
     problems: list[str] = []
 
 
@@ -35,7 +35,7 @@ def parse_completion(text: str, kind: TaskKind) -> ParsedCompletion:
         problems.append("text before <think> block")
     if len(_THINK.findall(text)) > 1:
         problems.append("multiple <think> blocks")
-    answer = text[m.end():] if m else (text.split("<think>")[0] if "<think>" in text else text)
+    answer = text[m.end() :] if m else (text.split("<think>")[0] if "<think>" in text else text)
     fences = _FENCE.findall(answer)
     allowed = _KERNEL_LANGS if kind is TaskKind.KERNEL else _DIFF_LANGS
     code = ""
@@ -43,14 +43,16 @@ def parse_completion(text: str, kind: TaskKind) -> ParsedCompletion:
     if matching:
         code = matching[-1].strip("\n") + "\n"
     elif kind is TaskKind.SWE and re.search(r"^--- .+\n\+\+\+ .+\n@@ ", answer, re.M):
-        code = answer[re.search(r"^--- ", answer, re.M).start():].strip("\n") + "\n"  # type: ignore[union-attr]
+        code = answer[re.search(r"^--- ", answer, re.M).start() :].strip("\n") + "\n"  # type: ignore[union-attr]
         problems.append("diff not in a ```diff fence")
     else:
         langs = sorted({lang or "(none)" for lang, _ in fences})
         if kind is TaskKind.KERNEL and "cuda" in {lang.lower() for lang, _ in fences}:
             problems.append("CUDA C++ blocks are not supported by the harness; use a ```python or ```triton block")
         else:
-            problems.append(f"no {'python/triton' if kind is TaskKind.KERNEL else 'diff'} code block found (fences: {langs})")
+            problems.append(
+                f"no {'python/triton' if kind is TaskKind.KERNEL else 'diff'} code block found (fences: {langs})"
+            )
     if len(matching) > 1:
         problems.append("multiple code blocks (last one used)")
     return ParsedCompletion(think=think, code=code, format_ok=bool(code) and not problems, problems=problems)

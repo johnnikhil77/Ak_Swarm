@@ -33,9 +33,9 @@ class MCTSConfig(_Cfg):
     c_puct: float = Field(default=1.4, ge=0)
     branching: int = Field(default=3, ge=1)
     max_depth: int = Field(default=4, ge=1)
-    history_limit: int = Field(default=3, ge=0)   # ancestor attempts shown to the model
+    history_limit: int = Field(default=3, ge=0)  # ancestor attempts shown to the model
     prior_temperature: float = Field(default=1.0, gt=0)
-    stop_on_pass: bool | None = None              # None: stop for SWE tasks, keep optimising kernels
+    stop_on_pass: bool | None = None  # None: stop for SWE tasks, keep optimising kernels
 
 
 class BudgetConfig(_Cfg):
@@ -47,7 +47,7 @@ class BudgetConfig(_Cfg):
 
 class BestOfNConfig(_Cfg):
     n: int = Field(default=8, ge=1)
-    rounds: int = Field(default=1, ge=1)           # 1 = plain Best-of-N; >1 = iterative refinement
+    rounds: int = Field(default=1, ge=1)  # 1 = plain Best-of-N; >1 = iterative refinement
 
 
 class SearchConfig(_Cfg):

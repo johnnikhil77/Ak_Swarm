@@ -33,7 +33,9 @@ class RegistryCollector:
             per_task[r["task_id"]] = (r["n"], int(r["c"] or 0))
             g1.add_metric([r["task_id"]], (r["c"] or 0) / r["n"])
         yield g1
-        gk = GaugeMetricFamily("akswarm_mean_pass_at_k", "Mean unbiased Pass@k over tasks with >= k samples", labels=["k"])
+        gk = GaugeMetricFamily(
+            "akswarm_mean_pass_at_k", "Mean unbiased Pass@k over tasks with >= k samples", labels=["k"]
+        )
         for k in (1, 2, 4, 8):
             v = mean_pass_at_k(per_task, k)
             if v is not None:
@@ -56,9 +58,12 @@ class RegistryCollector:
             runs.add_metric([r["kind"], r["status"]], r["n"])
         yield runs
         t = GaugeMetricFamily("akswarm_train_reward_mean", "Latest GRPO mean reward", labels=["run"])
-        for r in q("SELECT run_id, metrics_json FROM train_steps WHERE (run_id, step) IN "
-                   "(SELECT run_id, MAX(step) FROM train_steps GROUP BY run_id)"):
+        for r in q(
+            "SELECT run_id, metrics_json FROM train_steps WHERE (run_id, step) IN "
+            "(SELECT run_id, MAX(step) FROM train_steps GROUP BY run_id)"
+        ):
             import json
+
             t.add_metric([r["run_id"]], json.loads(r["metrics_json"])["reward_mean"])
         yield t
 

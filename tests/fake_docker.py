@@ -1,5 +1,8 @@
 """Stand-in for the docker CLI: `run ... python -I -` executes stdin locally; `kill` logs."""
-import os, subprocess, sys
+
+import os
+import subprocess
+import sys
 
 cmd = sys.argv[1]
 if cmd == "kill":

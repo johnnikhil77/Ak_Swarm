@@ -31,30 +31,43 @@ def encode_left_padded(tokenizer: Any, texts: list[str], max_tokens: int, pad_id
 
 @dataclass
 class GroupRollout:
-    tasks: list[Task]               # N tasks, one per prompt row
-    prompts: Tensor                 # [N, P] left-padded
-    prompt_mask: Tensor             # [N, P]
-    completions: Tensor             # [N*G, C]  (row i*G + j = j-th sample for prompt i)
-    comp_mask: Tensor               # [N*G, C]  True up to and including EOS
-    texts: list[str]                # decoded completions, len N*G
+    tasks: list[Task]  # N tasks, one per prompt row
+    prompts: Tensor  # [N, P] left-padded
+    prompt_mask: Tensor  # [N, P]
+    completions: Tensor  # [N*G, C]  (row i*G + j = j-th sample for prompt i)
+    comp_mask: Tensor  # [N*G, C]  True up to and including EOS
+    texts: list[str]  # decoded completions, len N*G
     group_size: int
 
 
 class RolloutWorker:
-    def __init__(self, policy: HFPolicy, tokenizer: Any, device: torch.device, group_size: int,
-                 max_prompt_tokens: int, max_new_tokens: int, temperature: float,
-                 eos_id: int | None, pad_id: int, generator: torch.Generator) -> None:
+    def __init__(
+        self,
+        policy: HFPolicy,
+        tokenizer: Any,
+        device: torch.device,
+        group_size: int,
+        max_prompt_tokens: int,
+        max_new_tokens: int,
+        temperature: float,
+        eos_id: int | None,
+        pad_id: int,
+        generator: torch.Generator,
+    ) -> None:
         self.policy, self.tok, self.device = policy, tokenizer, device
         self.G, self.max_prompt, self.max_new, self.temp = group_size, max_prompt_tokens, max_new_tokens, temperature
         self.eos_id, self.pad_id, self.gen = eos_id, pad_id, generator
 
     @torch.no_grad()
     def collect(self, tasks: list[Task]) -> GroupRollout:
-        prompts, pmask = encode_left_padded(self.tok, [build_prompt_text(t, self.tok) for t in tasks],
-                                            self.max_prompt, self.pad_id)
+        prompts, pmask = encode_left_padded(
+            self.tok, [build_prompt_text(t, self.tok) for t in tasks], self.max_prompt, self.pad_id
+        )
         prompts, pmask = prompts.to(self.device), pmask.to(self.device)
         rep = prompts.repeat_interleave(self.G, 0)
         rep_m = pmask.repeat_interleave(self.G, 0)
-        comp, cmask = self.policy.generate_tokens(rep, rep_m, self.max_new, self.temp, self.eos_id, self.pad_id, self.gen)
+        comp, cmask = self.policy.generate_tokens(
+            rep, rep_m, self.max_new, self.temp, self.eos_id, self.pad_id, self.gen
+        )
         texts = [self.tok.decode(c[m].tolist()) for c, m in zip(comp, cmask, strict=True)]
         return GroupRollout(tasks, prompts, pmask, comp, cmask, texts, self.G)

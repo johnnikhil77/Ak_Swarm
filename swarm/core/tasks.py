@@ -28,9 +28,13 @@ def load_kernel_tasks(root: Path = BENCH_ROOT) -> list[Task]:
         m = load_kernel_module(p)
         tasks.append(
             Task(
-                id=m.TASK_ID, kind=TaskKind.KERNEL, title=m.TITLE, prompt=m.PROMPT,
-                kernel=KernelSpec(module_path=str(p.relative_to(root.parent)).replace("\\", "/"),
-                                  rtol=m.RTOL, atol=m.ATOL),
+                id=m.TASK_ID,
+                kind=TaskKind.KERNEL,
+                title=m.TITLE,
+                prompt=m.PROMPT,
+                kernel=KernelSpec(
+                    module_path=str(p.relative_to(root.parent)).replace("\\", "/"), rtol=m.RTOL, atol=m.ATOL
+                ),
             )
         )
     return tasks
@@ -41,9 +45,16 @@ def load_swe_tasks(root: Path = BENCH_ROOT) -> list[Task]:
     for meta in sorted((root / "swe").glob("*/task.json")):
         d = json.loads(meta.read_text(encoding="utf-8"))
         tasks.append(
-            Task(id=d["id"], kind=TaskKind.SWE, title=d["title"], prompt=d["prompt"],
-                 swe=SweSpec(repo_dir=str(meta.parent.relative_to(root.parent)).replace("\\", "/"),
-                             min_tests=d.get("min_tests", 1)))
+            Task(
+                id=d["id"],
+                kind=TaskKind.SWE,
+                title=d["title"],
+                prompt=d["prompt"],
+                swe=SweSpec(
+                    repo_dir=str(meta.parent.relative_to(root.parent)).replace("\\", "/"),
+                    min_tests=d.get("min_tests", 1),
+                ),
+            )
         )
     return tasks
 

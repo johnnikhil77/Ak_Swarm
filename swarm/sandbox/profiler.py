@@ -29,8 +29,15 @@ def flush_cache(device: str, nbytes: int | None = None) -> torch.Tensor:
     return buf
 
 
-def measure_latency_ms(fn, device: str, warmup: int = 10, iters: int = 30, flush: bool = True,  # type: ignore[no-untyped-def]
-                       prepare=None, after=None) -> dict[str, float]:
+def measure_latency_ms(  # type: ignore[no-untyped-def]
+    fn,
+    device: str,
+    warmup: int = 10,
+    iters: int = 30,
+    flush: bool = True,
+    prepare=None,
+    after=None,
+) -> dict[str, float]:
     """`fn(i)` is called with a running call index (warmup calls included).
 
     `prepare(i)` runs before call i and `after(i, output)` after it, both OUTSIDE the timed region: the
@@ -72,5 +79,10 @@ def measure_latency_ms(fn, device: str, warmup: int = 10, iters: int = 30, flush
             after(call, out)
         del out
         call += 1
-    return {"median_ms": statistics.median(samples), "mean_ms": statistics.fmean(samples),
-            "min_ms": min(samples), "max_ms": max(samples), "iters": float(iters)}
+    return {
+        "median_ms": statistics.median(samples),
+        "mean_ms": statistics.fmean(samples),
+        "min_ms": min(samples),
+        "max_ms": max(samples),
+        "iters": float(iters),
+    }

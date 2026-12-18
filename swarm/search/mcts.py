@@ -1,17 +1,16 @@
 """PUCT Monte-Carlo Tree Search over (prompt + attempt trajectory + sandbox feedback) states.
 
-  select   : descend by argmax  Q(c) + c_puct * P(c) * sqrt(N(parent)) / (1 + N(c))
-             (unvisited children use the parent's mean value as first-play value)
-  expand   : one LLM call proposes `branching` children for the selected leaf; the leaf's
-             ancestor attempts and their structured diagnostics are in the prompt
-  simulate : each child's code runs in the sandbox; reward = composite verifiable reward
-  backprop : every child's normalised reward is added to all ancestors (N += 1, W += v)
+select   : descend by argmax  Q(c) + c_puct * P(c) * sqrt(N(parent)) / (1 + N(c))
+           (unvisited children use the parent's mean value as first-play value)
+expand   : one LLM call proposes `branching` children for the selected leaf; the leaf's
+           ancestor attempts and their structured diagnostics are in the prompt
+simulate : each child's code runs in the sandbox; reward = composite verifiable reward
+backprop : every child's normalised reward is added to all ancestors (N += 1, W += v)
 """
 
 from __future__ import annotations
 
 import math
-
 from collections.abc import Callable
 
 from swarm.core.schemas import Task
@@ -42,10 +41,17 @@ def backpropagate(node: TreeNode, value: float) -> None:
 
 
 class MCTS:
-    def __init__(self, client: LLMClient, evaluator: Evaluator, config: SearchConfig,
-                 listener: Callable[[SearchState, list[TreeNode]], None] | None = None) -> None:
+    def __init__(
+        self,
+        client: LLMClient,
+        evaluator: Evaluator,
+        config: SearchConfig,
+        listener: Callable[[SearchState, list[TreeNode]], None] | None = None,
+    ) -> None:
         self.cfg = config
-        self.expander = Expander(client, evaluator, config.reward, config.mcts.history_limit, config.mcts.prior_temperature, listener)
+        self.expander = Expander(
+            client, evaluator, config.reward, config.mcts.history_limit, config.mcts.prior_temperature, listener
+        )
 
     async def run(self, task: Task) -> SearchResult:
         m = self.cfg.mcts
@@ -57,7 +63,7 @@ class MCTS:
             leaf = select_leaf(root, m.c_puct)
             if leaf.terminal or leaf.depth >= m.max_depth:
                 leaf.terminal = True
-                backpropagate(leaf, leaf.value)            # revisit: no new compute
+                backpropagate(leaf, leaf.value)  # revisit: no new compute
                 st.iterations += 1
                 if self._all_terminal(root):
                     reason = "tree_exhausted"

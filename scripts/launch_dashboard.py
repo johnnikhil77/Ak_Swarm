@@ -1,6 +1,6 @@
 """Start the telemetry dashboard (FastAPI + WebSocket). Binds to localhost: it exposes model output and code.
 
-  python scripts/launch_dashboard.py --db telemetry.db --port 8080
+python scripts/launch_dashboard.py --db telemetry.db --port 8080
 """
 
 from __future__ import annotations
@@ -8,7 +8,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # this repo wins over any other editable install of `swarm`
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[1])
+)  # this repo wins over any other editable install of `swarm`
 
 import argparse
 

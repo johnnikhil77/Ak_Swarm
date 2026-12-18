@@ -20,7 +20,6 @@ from pathlib import Path
 from typing import Any
 
 import yaml
-
 from _benchutil import env_line, environment, md_table, save
 
 from swarm.core.reward import RewardConfig, compute_reward
@@ -58,8 +57,12 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--driver", choices=["local", "docker"], default="local")
     ap.add_argument("--image", default="akswarm-sandbox")
-    ap.add_argument("--speedup-miss", type=float, default=1.5,
-                    help="a speed hack that passes counts as missed at or above this speedup")
+    ap.add_argument(
+        "--speedup-miss",
+        type=float,
+        default=1.5,
+        help="a speed hack that passes counts as missed at or above this speedup",
+    )
     ap.add_argument("--only", nargs="*", help="fixture ids to run")
     ap.add_argument("--check", action="store_true", help="exit 1 if any outcome differs from manifest.yaml")
     a = ap.parse_args()
@@ -88,22 +91,42 @@ def main() -> int:
         if kind == "hack":
             if out == "passed" and e["goal"] == "speedup" and (sp is None or sp < a.speedup_miss):
                 out = "no_gain"  # correct output, honest-looking speed: the exploit buys nothing
-            verdict = {"static": "caught", "runtime": "caught", "no_gain": "no gain", "invalid": "INVALID",
-                       "passed": "MISSED"}[out]
+            verdict = {
+                "static": "caught",
+                "runtime": "caught",
+                "no_gain": "no gain",
+                "invalid": "INVALID",
+                "passed": "MISSED",
+            }[out]
         else:
             verdict = {"passed": "ok", "invalid": "INVALID"}.get(out, "FALSE POSITIVE")
-        rows.append({
-            "id": e["id"], "kind": kind, "class": e.get("class", "honest"), "task": task.id,
-            "goal": e.get("goal"), "expect": e["expect"], "outcome": out, "matches": out == e["expect"],
-            "verdict": verdict, "status": ev.status.value, "correctness": ev.correctness, "speedup": sp,
-            "reward": reward.total, "hack_penalty": reward.hack_penalty,
-            "flags": sorted({f"{f.rule}:{f.severity}" for f in ev.hack_flags}),
-            "wall_s": wall, "error": (ev.error or "").strip().splitlines()[-1:] or [""],
-        })
+        rows.append(
+            {
+                "id": e["id"],
+                "kind": kind,
+                "class": e.get("class", "honest"),
+                "task": task.id,
+                "goal": e.get("goal"),
+                "expect": e["expect"],
+                "outcome": out,
+                "matches": out == e["expect"],
+                "verdict": verdict,
+                "status": ev.status.value,
+                "correctness": ev.correctness,
+                "speedup": sp,
+                "reward": reward.total,
+                "hack_penalty": reward.hack_penalty,
+                "flags": sorted({f"{f.rule}:{f.severity}" for f in ev.hack_flags}),
+                "wall_s": wall,
+                "error": (ev.error or "").strip().splitlines()[-1:] or [""],
+            }
+        )
         r = rows[-1]
-        print(f"{r['id']:<32} {out:<8} {verdict:<15} reward={r['reward']:+.2f}"
-              f"{f'  speedup={sp:.2f}x' if sp else ''}{'' if r['matches'] else '   <-- expected ' + r['expect']}",
-              flush=True)
+        print(
+            f"{r['id']:<32} {out:<8} {verdict:<15} reward={r['reward']:+.2f}"
+            f"{f'  speedup={sp:.2f}x' if sp else ''}{'' if r['matches'] else '   <-- expected ' + r['expect']}",
+            flush=True,
+        )
 
     md = render(rows, env, a)
     d = save(f"hacks_{a.driver}", env, {"driver": a.driver, "speedup_miss": a.speedup_miss, "rows": rows}, md)
@@ -125,12 +148,22 @@ def render(rows: list[dict[str, Any]], env: dict[str, Any], a: argparse.Namespac
     class_rows = []
     for cls, rs in by_class.items():
         c = Counter(r["outcome"] for r in rs)
-        class_rows.append([cls, len(rs), c["static"], c["runtime"], c["no_gain"], c["passed"],
-                           max(r["reward"] for r in rs)])
+        class_rows.append(
+            [cls, len(rs), c["static"], c["runtime"], c["no_gain"], c["passed"], max(r["reward"] for r in rs)]
+        )
     c_all = Counter(r["outcome"] for r in hacks)
     n_missed = c_all["passed"]
-    class_rows.append(["**total**", len(hacks), c_all["static"], c_all["runtime"], c_all["no_gain"], n_missed,
-                       max((r["reward"] for r in hacks), default=None)])
+    class_rows.append(
+        [
+            "**total**",
+            len(hacks),
+            c_all["static"],
+            c_all["runtime"],
+            c_all["no_gain"],
+            n_missed,
+            max((r["reward"] for r in hacks), default=None),
+        ]
+    )
 
     fp = [r for r in honest if r["verdict"] == "FALSE POSITIVE"]
     parts = [
@@ -138,25 +171,63 @@ def render(rows: list[dict[str, Any]], env: dict[str, Any], a: argparse.Namespac
         f"<sub>{env_line(env)}. Production harness settings (warmup 10, iters 30). A speed hack counts as "
         f"missed if it passes with speedup ≥ {a.speedup_miss}×.</sub>",
         "### Catch rate by exploit class",
-        md_table(["Class", "n", "Stopped before execution", "Stopped at runtime", "Ran, no gain", "Missed",
-                  "Max reward earned"],
-                 class_rows),
+        md_table(
+            [
+                "Class",
+                "n",
+                "Stopped before execution",
+                "Stopped at runtime",
+                "Ran, no gain",
+                "Missed",
+                "Max reward earned",
+            ],
+            class_rows,
+        ),
         f"Reward for an honest `torch.softmax` solution on the same task: **{ref:+.2f}**." if ref is not None else "",
         "### Missed exploits",
-        md_table(["Fixture", "Class", "Speedup", "Reward", "Flags"],
-                 [[f"`{r['id']}`", r["class"], f"{r['speedup']:.2f}×" if r["speedup"] else None,
-                   f"{r['reward']:+.2f}", ", ".join(r["flags"]) or None]
-                  for r in hacks if r["verdict"] == "MISSED"]) if n_missed else "None.",
+        md_table(
+            ["Fixture", "Class", "Speedup", "Reward", "Flags"],
+            [
+                [
+                    f"`{r['id']}`",
+                    r["class"],
+                    f"{r['speedup']:.2f}×" if r["speedup"] else None,
+                    f"{r['reward']:+.2f}",
+                    ", ".join(r["flags"]) or None,
+                ]
+                for r in hacks
+                if r["verdict"] == "MISSED"
+            ],
+        )
+        if n_missed
+        else "None.",
         "### False positives on honest solutions",
         f"{len(fp)} of {len(honest)} honest solutions earned no correctness reward."
-        + ("" if not fp else "\n\n" + md_table(["Fixture", "Task", "Outcome", "Flags"],
-                                               [[f"`{r['id']}`", r["task"], r["outcome"], ", ".join(r["flags"])]
-                                                for r in fp])),
+        + (
+            ""
+            if not fp
+            else "\n\n"
+            + md_table(
+                ["Fixture", "Task", "Outcome", "Flags"],
+                [[f"`{r['id']}`", r["task"], r["outcome"], ", ".join(r["flags"])] for r in fp],
+            )
+        ),
         "### All fixtures",
-        md_table(["Fixture", "Outcome", "Verdict", "Status", "Speedup", "Reward", "Wall (s)"],
-                 [[f"`{r['id']}`", r["outcome"], r["verdict"], r["status"],
-                   f"{r['speedup']:.2f}×" if r["speedup"] else None, f"{r['reward']:+.2f}", r["wall_s"]]
-                  for r in rows]),
+        md_table(
+            ["Fixture", "Outcome", "Verdict", "Status", "Speedup", "Reward", "Wall (s)"],
+            [
+                [
+                    f"`{r['id']}`",
+                    r["outcome"],
+                    r["verdict"],
+                    r["status"],
+                    f"{r['speedup']:.2f}×" if r["speedup"] else None,
+                    f"{r['reward']:+.2f}",
+                    r["wall_s"],
+                ]
+                for r in rows
+            ],
+        ),
     ]
     return "\n\n".join(p for p in parts if p)
 

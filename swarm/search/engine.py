@@ -24,13 +24,32 @@ log = logging.getLogger("swarm.search")
 
 
 class TreeNode:
-    __slots__ = ("id", "parent", "depth", "attempt", "diag", "prior", "value", "visits", "value_sum", "children", "terminal")
+    __slots__ = (
+        "id",
+        "parent",
+        "depth",
+        "attempt",
+        "diag",
+        "prior",
+        "value",
+        "visits",
+        "value_sum",
+        "children",
+        "terminal",
+    )
 
-    def __init__(self, id: str, parent: TreeNode | None, attempt: Attempt | None, diag: Diagnostic | None,
-                 prior: float = 1.0, value: float = 0.0) -> None:
+    def __init__(
+        self,
+        id: str,
+        parent: TreeNode | None,
+        attempt: Attempt | None,
+        diag: Diagnostic | None,
+        prior: float = 1.0,
+        value: float = 0.0,
+    ) -> None:
         self.id, self.parent, self.attempt, self.diag = id, parent, attempt, diag
         self.depth: int = 0 if parent is None else parent.depth + 1
-        self.prior, self.value = prior, value        # value: this attempt's own normalised reward
+        self.prior, self.value = prior, value  # value: this attempt's own normalised reward
         self.visits, self.value_sum = 0, 0.0
         self.children: list[TreeNode] = []
         self.terminal = False
@@ -47,13 +66,21 @@ class TreeNode:
         return out[::-1]
 
     def to_schema(self) -> Node:
-        return Node(id=self.id, parent_id=self.parent.id if self.parent else None, depth=self.depth,
-                    attempt=self.attempt, prior=self.prior, visits=self.visits, value_sum=self.value_sum,
-                    children=[c.id for c in self.children])
+        return Node(
+            id=self.id,
+            parent_id=self.parent.id if self.parent else None,
+            depth=self.depth,
+            attempt=self.attempt,
+            prior=self.prior,
+            visits=self.visits,
+            value_sum=self.value_sum,
+            children=[c.id for c in self.children],
+        )
 
 
 class SearchPoint(BaseModel):
     """One sample of the compute-vs-quality curve (Pass@k scaling input for the dashboard)."""
+
     model_config = ConfigDict(frozen=True)
     evals: int
     tokens: int
@@ -80,7 +107,7 @@ class SearchResult(BaseModel):
     stop_reason: str
     nodes: list[Node]
     curve: list[SearchPoint]
-    eval_passed: list[bool]       # pass/fail per executed evaluation, in order (for Pass@k)
+    eval_passed: list[bool]  # pass/fail per executed evaluation, in order (for Pass@k)
 
 
 @dataclass
@@ -137,9 +164,15 @@ def _digest(task_id: str, code: str) -> str:
 class Expander:
     """propose (LLM) -> parse -> evaluate (sandbox, batched, deduplicated) -> reward -> child nodes."""
 
-    def __init__(self, client: LLMClient, evaluator: Evaluator, reward_cfg: RewardConfig,
-                 history_limit: int = 3, prior_temperature: float = 1.0,
-                 listener: Callable[[SearchState, list[TreeNode]], None] | None = None) -> None:
+    def __init__(
+        self,
+        client: LLMClient,
+        evaluator: Evaluator,
+        reward_cfg: RewardConfig,
+        history_limit: int = 3,
+        prior_temperature: float = 1.0,
+        listener: Callable[[SearchState, list[TreeNode]], None] | None = None,
+    ) -> None:
         self.listener = listener
         self.client, self.evaluator, self.rcfg = client, evaluator, reward_cfg
         self.history_limit, self.prior_t = history_limit, prior_temperature
@@ -153,7 +186,7 @@ class Expander:
         st.tokens += sum(c.prompt_tokens + c.completion_tokens for c in completions)
         parsed = [parse_completion(c.text, task.kind) for c in completions]
 
-        fresh: dict[str, str] = {}                      # digest -> code, executed this batch
+        fresh: dict[str, str] = {}  # digest -> code, executed this batch
         for p in parsed:
             d = _digest(task.id, p.code)
             if p.code and d not in st.cache and d not in fresh:
@@ -195,10 +228,16 @@ class Expander:
         scored = [x for x in st.nodes if x.attempt and x.attempt.reward]
         best = max(scored, key=lambda x: x.attempt.reward.total, default=None)  # type: ignore[union-attr]
         sp = [x.attempt.eval.speedup for x in scored if x.attempt.eval and x.attempt.eval.speedup is not None]  # type: ignore[union-attr]
-        st.curve.append(SearchPoint(evals=st.evals, tokens=st.tokens, seconds=st.elapsed(),
-                                    best_reward=best.attempt.reward.total if best else 0.0,  # type: ignore[union-attr]
-                                    passed=any(x.attempt.eval and x.attempt.eval.passed for x in scored),  # type: ignore[union-attr]
-                                    best_speedup=max(sp) if sp else None))
+        st.curve.append(
+            SearchPoint(
+                evals=st.evals,
+                tokens=st.tokens,
+                seconds=st.elapsed(),
+                best_reward=best.attempt.reward.total if best else 0.0,  # type: ignore[union-attr]
+                passed=any(x.attempt.eval and x.attempt.eval.passed for x in scored),  # type: ignore[union-attr]
+                best_speedup=max(sp) if sp else None,
+            )
+        )
 
 
 def build_result(st: SearchState, algorithm: str, stop_reason: str) -> SearchResult:
@@ -206,12 +245,23 @@ def build_result(st: SearchState, algorithm: str, stop_reason: str) -> SearchRes
     best = max(scored, key=lambda x: (x.attempt.reward.total, -int(x.id[1:])), default=None)  # type: ignore[union-attr]
     sp = [x.attempt.eval.speedup for x in scored if x.attempt.eval and x.attempt.eval.speedup is not None]  # type: ignore[union-attr]
     return SearchResult(
-        task_id=st.task.id, algorithm=algorithm,
+        task_id=st.task.id,
+        algorithm=algorithm,
         solved=any(x.attempt.eval and x.attempt.eval.passed for x in scored),  # type: ignore[union-attr]
-        best_node_id=best.id if best else None, best_reward=best.attempt.reward.total if best else 0.0,  # type: ignore[union-attr]
-        best_attempt=best.attempt if best else None, best_speedup=max(sp) if sp else None,
-        iterations=st.iterations, evals=st.evals, cache_hits=st.cache_hits, tokens=st.tokens, seconds=st.elapsed(),
-        stop_reason=stop_reason, nodes=[n.to_schema() for n in st.nodes], curve=st.curve, eval_passed=st.eval_passed)
+        best_node_id=best.id if best else None,
+        best_reward=best.attempt.reward.total if best else 0.0,  # type: ignore[union-attr]
+        best_attempt=best.attempt if best else None,
+        best_speedup=max(sp) if sp else None,
+        iterations=st.iterations,
+        evals=st.evals,
+        cache_hits=st.cache_hits,
+        tokens=st.tokens,
+        seconds=st.elapsed(),
+        stop_reason=stop_reason,
+        nodes=[n.to_schema() for n in st.nodes],
+        curve=st.curve,
+        eval_passed=st.eval_passed,
+    )
 
 
 def stop_on_pass(task: Task, flag: bool | None) -> bool:

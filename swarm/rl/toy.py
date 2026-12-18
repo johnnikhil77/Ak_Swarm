@@ -34,5 +34,10 @@ class ToyTokenizer:
 
 def build_toy_policy(seed: int = 0) -> HFPolicy:
     torch.manual_seed(seed)
-    return HFPolicy(GPT2LMHeadModel(GPT2Config(vocab_size=VOCAB, n_positions=96, n_embd=32, n_layer=2, n_head=2,
-                                               bos_token_id=None, eos_token_id=None)))
+    return HFPolicy(
+        GPT2LMHeadModel(
+            GPT2Config(
+                vocab_size=VOCAB, n_positions=96, n_embd=32, n_layer=2, n_head=2, bos_token_id=None, eos_token_id=None
+            )
+        )
+    )

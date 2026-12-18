@@ -65,50 +65,118 @@ class RunRegistry:
     # ------------------------------------------------------------------ writes
     def create_run(self, kind: str, name: str, config: dict[str, Any]) -> str:
         rid = uuid.uuid4().hex[:12]
-        self.execute("INSERT INTO runs(id,kind,name,config_json,started_at,status) VALUES(?,?,?,?,?,?)",
-                     (rid, kind, name, json.dumps(config, default=str), time.time(), "running"))
+        self.execute(
+            "INSERT INTO runs(id,kind,name,config_json,started_at,status) VALUES(?,?,?,?,?,?)",
+            (rid, kind, name, json.dumps(config, default=str), time.time(), "running"),
+        )
         self.add_event(rid, "run_started", {"kind": kind, "name": name})
         return rid
 
     def finish_run(self, run_id: str, status: str, summary: dict[str, Any] | None = None) -> None:
-        self.execute("UPDATE runs SET finished_at=?, status=?, summary_json=? WHERE id=?",
-                     (time.time(), status, json.dumps(summary or {}, default=str), run_id))
+        self.execute(
+            "UPDATE runs SET finished_at=?, status=?, summary_json=? WHERE id=?",
+            (time.time(), status, json.dumps(summary or {}, default=str), run_id),
+        )
         self.add_event(run_id, "run_finished", {"status": status})
 
     def add_event(self, run_id: str | None, type_: str, payload: dict[str, Any]) -> int:
-        return self.execute("INSERT INTO events(ts,run_id,type,payload_json) VALUES(?,?,?,?)",
-                            (time.time(), run_id, type_, json.dumps(payload, default=str)))
+        return self.execute(
+            "INSERT INTO events(ts,run_id,type,payload_json) VALUES(?,?,?,?)",
+            (time.time(), run_id, type_, json.dumps(payload, default=str)),
+        )
 
     def upsert_node(self, run_id: str, task_id: str, algorithm: str, row: dict[str, Any]) -> None:
-        cols = ["node_id", "parent_id", "depth", "visits", "value_sum", "prior", "status", "correctness", "speedup",
-                "reward_total", "think", "code", "error", "reward_json", "flags_json"]
+        cols = [
+            "node_id",
+            "parent_id",
+            "depth",
+            "visits",
+            "value_sum",
+            "prior",
+            "status",
+            "correctness",
+            "speedup",
+            "reward_total",
+            "think",
+            "code",
+            "error",
+            "reward_json",
+            "flags_json",
+        ]
         vals = tuple(row.get(c) for c in cols)
         sets = ",".join(f"{c}=excluded.{c}" for c in cols[1:])
-        self.execute(f"INSERT INTO nodes(run_id,task_id,algorithm,{','.join(cols)}) VALUES(?,?,?,{','.join('?' * len(cols))}) "
-                     f"ON CONFLICT(run_id,task_id,node_id) DO UPDATE SET {sets}", (run_id, task_id, algorithm, *vals))
+        self.execute(
+            f"INSERT INTO nodes(run_id,task_id,algorithm,{','.join(cols)}) VALUES(?,?,?,{','.join('?' * len(cols))}) "
+            f"ON CONFLICT(run_id,task_id,node_id) DO UPDATE SET {sets}",
+            (run_id, task_id, algorithm, *vals),
+        )
 
     def add_point(self, run_id: str, task_id: str, algorithm: str, idx: int, p: dict[str, Any]) -> None:
-        self.execute("INSERT OR REPLACE INTO points VALUES(?,?,?,?,?,?,?,?,?,?)",
-                     (run_id, task_id, algorithm, idx, p["evals"], p["tokens"], p["seconds"], p["best_reward"],
-                      int(p["passed"]), p["best_speedup"]))
+        self.execute(
+            "INSERT OR REPLACE INTO points VALUES(?,?,?,?,?,?,?,?,?,?)",
+            (
+                run_id,
+                task_id,
+                algorithm,
+                idx,
+                p["evals"],
+                p["tokens"],
+                p["seconds"],
+                p["best_reward"],
+                int(p["passed"]),
+                p["best_speedup"],
+            ),
+        )
 
     def add_eval(self, run_id: str, source: str, step: int | None, task_id: str, ev: dict[str, Any]) -> None:
-        self.execute("INSERT INTO evals(run_id,ts,source,step,task_id,status,passed,correctness,latency_ms,baseline_ms,speedup,duration_s)"
-                     " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
-                     (run_id, time.time(), source, step, task_id, ev["status"], int(ev["passed"]), ev["correctness"],
-                      ev["latency_ms"], ev["baseline_ms"], ev["speedup"], ev["duration_s"]))
+        self.execute(
+            "INSERT INTO evals(run_id,ts,source,step,task_id,status,passed,correctness,latency_ms,baseline_ms,speedup,duration_s)"
+            " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+            (
+                run_id,
+                time.time(),
+                source,
+                step,
+                task_id,
+                ev["status"],
+                int(ev["passed"]),
+                ev["correctness"],
+                ev["latency_ms"],
+                ev["baseline_ms"],
+                ev["speedup"],
+                ev["duration_s"],
+            ),
+        )
 
-    def add_hack(self, run_id: str, source: str, step: int | None, task_id: str, flag: dict[str, Any], code: str) -> None:
-        self.execute("INSERT INTO hacks(run_id,ts,source,step,task_id,rule,severity,detail,code) VALUES(?,?,?,?,?,?,?,?,?)",
-                     (run_id, time.time(), source, step, task_id, flag["rule"], flag["severity"], flag.get("detail", ""), code[:2000]))
+    def add_hack(
+        self, run_id: str, source: str, step: int | None, task_id: str, flag: dict[str, Any], code: str
+    ) -> None:
+        self.execute(
+            "INSERT INTO hacks(run_id,ts,source,step,task_id,rule,severity,detail,code) VALUES(?,?,?,?,?,?,?,?,?)",
+            (
+                run_id,
+                time.time(),
+                source,
+                step,
+                task_id,
+                flag["rule"],
+                flag["severity"],
+                flag.get("detail", ""),
+                code[:2000],
+            ),
+        )
 
     def add_train_step(self, run_id: str, step: int, metrics: dict[str, Any]) -> None:
-        self.execute("INSERT OR REPLACE INTO train_steps VALUES(?,?,?,?)", (run_id, step, time.time(), json.dumps(metrics)))
+        self.execute(
+            "INSERT OR REPLACE INTO train_steps VALUES(?,?,?,?)", (run_id, step, time.time(), json.dumps(metrics))
+        )
 
     # ------------------------------------------------------------------- reads
     def runs(self, kind: str | None = None) -> list[dict[str, Any]]:
-        rows = self.query("SELECT * FROM runs" + (" WHERE kind=?" if kind else "") + " ORDER BY started_at DESC",
-                          (kind,) if kind else ())
+        rows = self.query(
+            "SELECT * FROM runs" + (" WHERE kind=?" if kind else "") + " ORDER BY started_at DESC",
+            (kind,) if kind else (),
+        )
         for r in rows:
             r["config"] = json.loads(r.pop("config_json"))
             r["summary"] = json.loads(r.pop("summary_json") or "{}")

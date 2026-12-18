@@ -55,11 +55,17 @@ def _ram_gib() -> float | None:
         import ctypes
 
         class _MemStatus(ctypes.Structure):
-            _fields_ = [("dwLength", ctypes.c_ulong), ("dwMemoryLoad", ctypes.c_ulong),
-                        ("ullTotalPhys", ctypes.c_ulonglong), ("ullAvailPhys", ctypes.c_ulonglong),
-                        ("ullTotalPageFile", ctypes.c_ulonglong), ("ullAvailPageFile", ctypes.c_ulonglong),
-                        ("ullTotalVirtual", ctypes.c_ulonglong), ("ullAvailVirtual", ctypes.c_ulonglong),
-                        ("ullAvailExtendedVirtual", ctypes.c_ulonglong)]
+            _fields_ = [
+                ("dwLength", ctypes.c_ulong),
+                ("dwMemoryLoad", ctypes.c_ulong),
+                ("ullTotalPhys", ctypes.c_ulonglong),
+                ("ullAvailPhys", ctypes.c_ulonglong),
+                ("ullTotalPageFile", ctypes.c_ulonglong),
+                ("ullAvailPageFile", ctypes.c_ulonglong),
+                ("ullTotalVirtual", ctypes.c_ulonglong),
+                ("ullAvailVirtual", ctypes.c_ulonglong),
+                ("ullAvailExtendedVirtual", ctypes.c_ulonglong),
+            ]
 
         m = _MemStatus()
         m.dwLength = ctypes.sizeof(_MemStatus)
@@ -98,15 +104,23 @@ def environment() -> dict[str, Any]:
 
 def env_line(env: dict[str, Any]) -> str:
     dirty = " (uncommitted changes)" if env["dirty"] else ""
-    return (f"{env['cpu']}, {env['logical_cores']} logical cores, {env['ram_gib']} GiB RAM · {env['os']} · "
-            f"Python {env['python']}, torch {env['torch']}, Ray {env['ray']}"
-            f"{', Docker ' + env['docker_server'] if env['docker_server'] else ''} · commit {env['commit']}{dirty}")
+    return (
+        f"{env['cpu']}, {env['logical_cores']} logical cores, {env['ram_gib']} GiB RAM · {env['os']} · "
+        f"Python {env['python']}, torch {env['torch']}, Ray {env['ray']}"
+        f"{', Docker ' + env['docker_server'] if env['docker_server'] else ''} · commit {env['commit']}{dirty}"
+    )
 
 
 def pct(samples: list[float]) -> dict[str, float]:
     a = np.asarray(samples, dtype=float)
-    return {"n": int(a.size), "p50": float(np.percentile(a, 50)), "p95": float(np.percentile(a, 95)),
-            "p99": float(np.percentile(a, 99)), "max": float(a.max()), "mean": float(a.mean())}
+    return {
+        "n": int(a.size),
+        "p50": float(np.percentile(a, 50)),
+        "p95": float(np.percentile(a, 95)),
+        "p99": float(np.percentile(a, 99)),
+        "max": float(a.max()),
+        "mean": float(a.mean()),
+    }
 
 
 def results_dir(env: dict[str, Any]) -> Path:

@@ -31,8 +31,18 @@ class SweSpec(_Msg):
     repo_dir: str
     test_command: list[str] = Field(default_factory=lambda: ["python", "-m", "pytest", "-q"])
     protected_globs: list[str] = Field(
-        default_factory=lambda: ["tests/*", "tests/**/*", "test_*.py", "*/test_*.py", "conftest.py",
-                                 "*/conftest.py", "pytest.ini", "setup.cfg", "tox.ini", "pyproject.toml"]
+        default_factory=lambda: [
+            "tests/*",
+            "tests/**/*",
+            "test_*.py",
+            "*/test_*.py",
+            "conftest.py",
+            "*/conftest.py",
+            "pytest.ini",
+            "setup.cfg",
+            "tox.ini",
+            "pyproject.toml",
+        ]
     )
     min_tests: int = Field(default=1, ge=1)  # fewer collected tests than this => tests were disabled
 
@@ -61,8 +71,8 @@ class EvalStatus(StrEnum):
     RUNTIME_ERROR = "runtime_error"
     WRONG_ANSWER = "wrong_answer"
     TIMEOUT = "timeout"
-    REJECTED = "rejected"          # anti-cheat blocked execution
-    INFRA_ERROR = "infra_error"    # sandbox/driver failure, not the candidate's fault
+    REJECTED = "rejected"  # anti-cheat blocked execution
+    INFRA_ERROR = "infra_error"  # sandbox/driver failure, not the candidate's fault
 
 
 class HackFlag(_Msg):
@@ -90,7 +100,7 @@ class EvalResult(_Msg):
     exit_code: int | None = None
     stdout: str = ""
     stderr: str = ""
-    error: str = ""                # structured-diagnostic source: traceback / compiler text
+    error: str = ""  # structured-diagnostic source: traceback / compiler text
     duration_s: float = Field(default=0.0, ge=0.0)
     hack_flags: list[HackFlag] = Field(default_factory=list)
 
@@ -144,7 +154,7 @@ class Attempt(_Msg):
     """One model proposal and its verified outcome."""
 
     think: str = ""
-    code: str = ""                  # fenced kernel source or unified diff
+    code: str = ""  # fenced kernel source or unified diff
     raw_completion: str = ""
     eval: EvalResult | None = None
     reward: RewardBreakdown | None = None

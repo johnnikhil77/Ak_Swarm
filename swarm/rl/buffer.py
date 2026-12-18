@@ -39,7 +39,7 @@ class CurriculumBuffer:
     def weight(self, task_id: str) -> float:
         pr = self.pass_rate(task_id)
         if pr is None:
-            return 1.0                                   # explore unknown tasks
+            return 1.0  # explore unknown tasks
         return 1.0 if self.cfg.pass_low <= pr <= self.cfg.pass_high else self.cfg.off_band_weight
 
     def record(self, task_id: str, outcomes: list[bool], attempts: list[tuple[float, Attempt]] | None = None) -> None:
@@ -70,8 +70,14 @@ class CurriculumBuffer:
 
     # ------------------------------------------------------------ persistence
     def save(self, path: str | Path) -> None:
-        state = {tid: {"total": self._total[tid], "recent": list(self._recent[tid]),
-                       "best": [(r, a.model_dump(mode="json")) for r, a in self._best[tid]]} for tid in self.tasks}
+        state = {
+            tid: {
+                "total": self._total[tid],
+                "recent": list(self._recent[tid]),
+                "best": [(r, a.model_dump(mode="json")) for r, a in self._best[tid]],
+            }
+            for tid in self.tasks
+        }
         Path(path).write_text(json.dumps(state), encoding="utf-8")
 
     def load(self, path: str | Path) -> None:
@@ -83,5 +89,7 @@ class CurriculumBuffer:
                 self._best[tid] = [(r, Attempt.model_validate(a)) for r, a in s["best"]]
 
     def snapshot(self) -> dict[str, dict[str, float | int | None]]:
-        return {tid: {"pass_rate": self.pass_rate(tid), "attempts": self._total[tid], "weight": self.weight(tid)}
-                for tid in self.tasks}
+        return {
+            tid: {"pass_rate": self.pass_rate(tid), "attempts": self._total[tid], "weight": self.weight(tid)}
+            for tid in self.tasks
+        }

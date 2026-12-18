@@ -37,10 +37,18 @@ def _context(task: Task) -> str:
 def build_messages(task: Task, history: list[tuple[str, Diagnostic]], history_limit: int = 3) -> list[ChatMessage]:
     """`history` is the ancestor path (raw completion, feedback), oldest first."""
     sys_prompt = SYSTEM_KERNEL if task.kind is TaskKind.KERNEL else SYSTEM_SWE
-    msgs = [ChatMessage(role="system", content=sys_prompt),
-            ChatMessage(role="user", content=f"Task: {task.title}\n\n{task.prompt}{_context(task)}")]
-    for completion, diag in (history[-history_limit:] if history_limit else []):
+    msgs = [
+        ChatMessage(role="system", content=sys_prompt),
+        ChatMessage(role="user", content=f"Task: {task.title}\n\n{task.prompt}{_context(task)}"),
+    ]
+    for completion, diag in history[-history_limit:] if history_limit else []:
         msgs.append(ChatMessage(role="assistant", content=completion))
-        msgs.append(ChatMessage(role="user", content="Evaluation feedback for your previous attempt:\n"
-                                + diag.render() + "\nImprove it and answer in the same format."))
+        msgs.append(
+            ChatMessage(
+                role="user",
+                content="Evaluation feedback for your previous attempt:\n"
+                + diag.render()
+                + "\nImprove it and answer in the same format.",
+            )
+        )
     return msgs
