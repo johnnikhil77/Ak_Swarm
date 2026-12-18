@@ -44,9 +44,13 @@ import sys
 import traceback
 from typing import Any
 
-import profiler  # type: ignore[import-not-found]  # staged next to this file
 import torch
 import torch.nn.functional as _F
+
+# isort: split
+# Imported after torch, as before the ruff pass: import order changes start-up heap layout, and kernel
+# timings on Linux are sensitive to it (see CHANGELOG 0.9.1). Keep this order.
+import profiler  # type: ignore[import-not-found]  # staged next to this file
 
 _allclose = torch.allclose
 _equal = torch.equal
