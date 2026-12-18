@@ -9,7 +9,7 @@ GPU kernels. Every candidate is executed in a hardened sandbox and rewarded only
 only then for being faster.
 
 > **Status: infrastructure verified on CPU. No model-quality result yet.** All subsystems run end to end and
-> 132 tests pass on a 12-core CPU (2 more need Docker). The only real-model run (Qwen2.5-Coder-0.5B, 2 GRPO steps, CPU) produced
+> 137 tests pass in CI on Linux (Python 3.11 and 3.13), and 11 more run in real hardened containers. The only real-model run (Qwen2.5-Coder-0.5B, 2 GRPO steps, CPU) produced
 > no passing completion. GPU paths and live LLM servers are untested. See [Verification status](#verification-status).
 >
 > **Red-team result: the verifier pays for 2 of 34 known exploits, both SWE.** A hack zoo of 34 exploits and
@@ -229,7 +229,7 @@ Ray 2.61, Docker 29. No GPU. (Sandbox telemetry and the hack zoo below record th
 
 | Measurement | Value | Notes |
 |---|---|---|
-| Full test suite | 132 passed, 2 Docker tests deselected, ~10 min | Ray actor start-up and one torch import per sandbox eval dominate |
+| Full test suite (Windows, local) | 134 passed, 3 Linux-only skipped, 11 Docker deselected; 16 min | Ray actor start-up and one torch import per sandbox eval dominate. On Linux CI: 137 passed in 3-4 min, Docker job 11 passed |
 | Sandbox image | 1.54 GB | Python, CPU torch, numpy, pytest |
 | Dashboard image | 217 MB | Telemetry runtime only; `swarm.telemetry` imports no torch, Ray or numpy |
 | GRPO step, Qwen2.5-Coder-0.5B, fp32, LoRA r=8, G=2, 128 tokens | ~43 s | All completions truncated: reward 0, no update |
@@ -463,7 +463,7 @@ results/       raw JSON and rendered tables from benchmark runs, one folder per 
 configs/       search and GRPO configs, validated at load time
 docker/        sandbox image, dashboard image, compose file
 scripts/       run_search.py, run_grpo.py, launch_dashboard.py
-tests/         134 tests; markers: docker, ray, gpu
+tests/         148 tests (137 + 11 Docker); markers: docker, ray, gpu
 ```
 
 ---
