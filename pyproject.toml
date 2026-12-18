@@ -4,9 +4,11 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "akswarm"
-version = "0.2.0"
+version = "0.9.2"
 description = "AK-SWARM: autonomous kernel & SWE swarm (search + RLVR)"
 requires-python = ">=3.11"
+license = { text = "MIT" }
+readme = "README.md"
 dependencies = ["pydantic>=2.5", "ray>=2.9", "torch>=2.2", "numpy>=1.26", "pyyaml>=6"]
 
 [project.optional-dependencies]
@@ -14,7 +16,7 @@ search = ["httpx>=0.27"]                 # async vLLM / Ollama client (Phase 3)
 rl = ["transformers>=4.40", "peft>=0.10"]  # GRPO with LoRA (Phase 4)
 telemetry = ["fastapi>=0.110", "uvicorn>=0.29", "structlog>=24", "websockets>=12", "prometheus-client>=0.20"]  # Phase 5
 gpu = ["triton>=2.2; sys_platform == 'linux'", "vllm>=0.4; sys_platform == 'linux'"]
-dev = ["pytest>=8", "pytest-asyncio>=0.23", "mypy>=1.8", "types-PyYAML>=6.0"]  # stubs: PyYAML ships no py.typed
+dev = ["pytest>=8", "pytest-asyncio>=0.23", "pytest-timeout>=2.3", "mypy>=1.8", "types-PyYAML>=6.0", "ruff>=0.8"]  # stubs: PyYAML ships no py.typed
 
 [tool.setuptools.package-data]
 "swarm.telemetry" = ["static/*.html"]
@@ -35,3 +37,19 @@ markers = [
 [tool.mypy]
 strict = true
 plugins = ["pydantic.mypy"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+# Verifier test data, not project code: the SWE fixtures must stay byte-identical for their reference diffs to
+# apply, and the hack-zoo exploits are deliberately unidiomatic.
+extend-exclude = ["benchmarks/hacks", "benchmarks/swe", "results", "runs"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+# Line length is enforced by `ruff format`; what it cannot wrap (long strings, comments, URLs) is left alone.
+ignore = ["E501"]
+
+[tool.ruff.lint.per-file-ignores]
+# Embedded unified diffs: a context line that is a single space is significant, not trailing whitespace.
+"tests/test_sandbox.py" = ["W293"]
