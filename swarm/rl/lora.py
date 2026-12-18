@@ -18,8 +18,9 @@ from swarm.rl.config import GRPOTrainConfig, LoRASettings
 def apply_lora(model: nn.Module, s: LoRASettings) -> nn.Module:
     from peft import LoraConfig, get_peft_model
 
-    pc = LoraConfig(r=s.r, lora_alpha=s.alpha, lora_dropout=s.dropout, target_modules=s.target_modules,
-                    task_type="CAUSAL_LM")
+    pc = LoraConfig(
+        r=s.r, lora_alpha=s.alpha, lora_dropout=s.dropout, target_modules=s.target_modules, task_type="CAUSAL_LM"
+    )
     return get_peft_model(model, pc)
 
 
@@ -39,7 +40,8 @@ def load_policy(cfg: GRPOTrainConfig) -> tuple[HFPolicy, Any]:
         from transformers import BitsAndBytesConfig
 
         q = BitsAndBytesConfig(  # type: ignore[no-untyped-call]
-            load_in_4bit=True, bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_quant_type="nf4")
+            load_in_4bit=True, bnb_4bit_compute_dtype=torch.bfloat16, bnb_4bit_quant_type="nf4"
+        )
         model = AutoModelForCausalLM.from_pretrained(cfg.model_name, quantization_config=q)
         model = prepare_model_for_kbit_training(model)  # type: ignore[no-untyped-call]
     else:

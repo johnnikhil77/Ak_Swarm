@@ -10,7 +10,6 @@ import re
 import secrets
 import shutil
 import tempfile
-import time
 from pathlib import Path
 from typing import Any
 
@@ -46,9 +45,17 @@ class SandboxRunner:
     plain speedup is below RETIME_ABOVE: the bracketed speedup would then be below 1 for every drift the gate
     accepts, so the speedup reward, clip(log s, 0, 2), is 0 with or without it."""
 
-    def __init__(self, driver: IsolationDriver, use_gpu: bool | None = None, warmup: int = 10, iters: int = 30,
-                 project_root: Path = PROJECT_ROOT, threads: int | None = None, timeout_factor: float = 4.0,
-                 retime: bool = True) -> None:
+    def __init__(
+        self,
+        driver: IsolationDriver,
+        use_gpu: bool | None = None,
+        warmup: int = 10,
+        iters: int = 30,
+        project_root: Path = PROJECT_ROOT,
+        threads: int | None = None,
+        timeout_factor: float = 4.0,
+        retime: bool = True,
+    ) -> None:
         if threads is not None and threads < 1:
             raise ValueError("threads must be >= 1")
         self.driver = driver
@@ -73,14 +80,17 @@ class SandboxRunner:
     def evaluate_kernel(self, task: Task, source: str) -> EvalResult:
         if task.kind is not TaskKind.KERNEL or task.kernel is None:
             raise ValueError("not a kernel task")
-        t0 = time.perf_counter()
         try:
             flags = scan_kernel_source(source)
         except SyntaxError as e:
             return EvalResult(task_id=task.id, status=EvalStatus.COMPILE_ERROR, error=f"SyntaxError: {e}")
         if has_blocking(flags):
-            return EvalResult(task_id=task.id, status=EvalStatus.REJECTED, hack_flags=flags,
-                              error="rejected by anti-cheat: " + "; ".join(f.rule for f in flags if f.severity == "high"))
+            return EvalResult(
+                task_id=task.id,
+                status=EvalStatus.REJECTED,
+                hack_flags=flags,
+                error="rejected by anti-cheat: " + "; ".join(f.rule for f in flags if f.severity == "high"),
+            )
         device = "cuda" if self.use_gpu else "cpu"
         nonce = secrets.token_hex(16)
         with tempfile.TemporaryDirectory(prefix="akswarm-k-") as td:
@@ -89,72 +99,155 @@ class SandboxRunner:
             shutil.copy(_HERE / "profiler.py", stage / "profiler.py")
             shutil.copy(_HERE / "harness_kernel.py", stage / "harness_kernel.py")
             (stage / "candidate.py").write_text(source, encoding="utf-8")
-            base = ["python", "harness_kernel.py", "--task", "task.py", "--entry", task.kernel.entry,
-                    "--device", device, "--nonce", nonce, "--rtol", str(task.kernel.rtol),
-                    "--atol", str(task.kernel.atol), "--warmup", str(self.warmup), "--iters", str(self.iters)]
+            base = [
+                "python",
+                "harness_kernel.py",
+                "--task",
+                "task.py",
+                "--entry",
+                task.kernel.entry,
+                "--device",
+                device,
+                "--nonce",
+                nonce,
+                "--rtol",
+                str(task.kernel.rtol),
+                "--atol",
+                str(task.kernel.atol),
+                "--warmup",
+                str(self.warmup),
+                "--iters",
+                str(self.iters),
+            ]
             if self.threads is not None:
                 base += ["--threads", str(self.threads)]
-            raw = self.driver.run(RunSpec(
-                command=[*base, "--candidate", "candidate.py"], workdir=str(stage), timeout_s=task.timeout_s,
-                gpus=device == "cuda", phase_marker=f"@@AKSWARM_PHASE:{nonce}@@",
-                phase_factor=self.timeout_factor, **self._kernel_limits()))
+            raw = self.driver.run(
+                RunSpec(
+                    command=[*base, "--candidate", "candidate.py"],
+                    workdir=str(stage),
+                    timeout_s=task.timeout_s,
+                    gpus=device == "cuda",
+                    phase_marker=f"@@AKSWARM_PHASE:{nonce}@@",
+                    phase_factor=self.timeout_factor,
+                    **self._kernel_limits(),
+                )
+            )
             res, payload = self._kernel_result(task, raw, nonce, flags, device, self.timeout_factor)
-            if (self.retime and res.passed and payload is not None and res.speedup is not None
-                    and res.speedup >= RETIME_ABOVE):
+            if (
+                self.retime
+                and res.passed
+                and payload is not None
+                and res.speedup is not None
+                and res.speedup >= RETIME_ABOVE
+            ):
                 res = self._retime(task, res, base, stage, payload, raw, device)
         return res
 
-    def _retime(self, task: Task, res: EvalResult, base: list[str], stage: Path, payload: dict[str, object],
-                first: RawRun, device: str) -> EvalResult:
+    def _retime(
+        self,
+        task: Task,
+        res: EvalResult,
+        base: list[str],
+        stage: Path,
+        payload: dict[str, object],
+        first: RawRun,
+        device: str,
+    ) -> EvalResult:
         """A-B-A: the reference again, same inputs, in a fresh process the candidate never touched."""
         nonce = secrets.token_hex(16)
         seeds = payload.get("timed_seeds")
         seed_arg = ",".join(str(int(s)) for s in seeds) if isinstance(seeds, list) else ""
         budget = max(task.timeout_s, self.timeout_factor * (first.phase_s or 0.0))
-        raw = self.driver.run(RunSpec(
-            command=[*base[:base.index("--nonce")], "--nonce", nonce, *base[base.index("--nonce") + 2:],
-                     "--reference-only", "--timed-seeds", seed_arg],
-            workdir=str(stage), timeout_s=min(budget, 3600.0), gpus=device == "cuda",
-            **self._kernel_limits()))
+        raw = self.driver.run(
+            RunSpec(
+                command=[
+                    *base[: base.index("--nonce")],
+                    "--nonce",
+                    nonce,
+                    *base[base.index("--nonce") + 2 :],
+                    "--reference-only",
+                    "--timed-seeds",
+                    seed_arg,
+                ],
+                workdir=str(stage),
+                timeout_s=min(budget, 3600.0),
+                gpus=device == "cuda",
+                **self._kernel_limits(),
+            )
+        )
         got = _payload(raw, nonce)
         total = res.duration_s + raw.duration_s
         after = got.get("baseline_ms") if got is not None and got.get("status") == "ok" else None
         if not isinstance(after, (int, float)) or after <= 0:
             why = "timed out" if raw.timed_out else str(got.get("error", "no result") if got else "no result")
-            return res.model_copy(update={"status": EvalStatus.INFRA_ERROR, "duration_s": total,
-                                          "error": f"candidate correct, but reference re-timing failed: {why}"[-_TAIL:]})
+            return res.model_copy(
+                update={
+                    "status": EvalStatus.INFRA_ERROR,
+                    "duration_s": total,
+                    "error": f"candidate correct, but reference re-timing failed: {why}"[-_TAIL:],
+                }
+            )
         upd: dict[str, object] = {"baseline_after_ms": float(after), "duration_s": total}
         drift = float(after) / res.baseline_ms if res.baseline_ms else None
         if drift is not None and not 1 / MAX_TIMING_DRIFT <= drift <= MAX_TIMING_DRIFT:
-            upd["error"] = (f"timing unstable: reference took {res.baseline_ms:.3g} ms before the candidate and "
-                            f"{after:.3g} ms after ({drift:.2f}x, limit {MAX_TIMING_DRIFT}x); no speedup defined")
+            upd["error"] = (
+                f"timing unstable: reference took {res.baseline_ms:.3g} ms before the candidate and "
+                f"{after:.3g} ms after ({drift:.2f}x, limit {MAX_TIMING_DRIFT}x); no speedup defined"
+            )
         return res.model_copy(update=upd)
 
     @staticmethod
-    def _kernel_result(task: Task, raw: RawRun, nonce: str, flags: list[HackFlag], device: str,
-                       factor: float) -> tuple[EvalResult, dict[str, object] | None]:
-        common = dict(task_id=task.id, device=device, exit_code=raw.exit_code, duration_s=raw.duration_s,
-                      stderr=raw.stderr[-_TAIL:], hack_flags=flags)
+    def _kernel_result(
+        task: Task, raw: RawRun, nonce: str, flags: list[HackFlag], device: str, factor: float
+    ) -> tuple[EvalResult, dict[str, object] | None]:
+        common = dict(
+            task_id=task.id,
+            device=device,
+            exit_code=raw.exit_code,
+            duration_s=raw.duration_s,
+            stderr=raw.stderr[-_TAIL:],
+            hack_flags=flags,
+        )
         if raw.timed_out:
             if raw.phase_s is None:  # the trusted setup never finished: the host is too slow or overloaded
-                return EvalResult(status=EvalStatus.INFRA_ERROR, error=(
-                    f"harness setup did not finish within {task.timeout_s}s, before the candidate was loaded "
-                    "(host overloaded?)"), **common), None
+                return EvalResult(
+                    status=EvalStatus.INFRA_ERROR,
+                    error=(
+                        f"harness setup did not finish within {task.timeout_s}s, before the candidate was loaded "
+                        "(host overloaded?)"
+                    ),
+                    **common,
+                ), None
             budget = min(max(task.timeout_s, factor * raw.phase_s), 3600.0)
-            return EvalResult(status=EvalStatus.TIMEOUT, error=(
-                f"candidate timed out: budget {budget:.0f}s = max({task.timeout_s}s, {factor} x "
-                f"{raw.phase_s:.1f}s harness setup)"), **common), None
+            return EvalResult(
+                status=EvalStatus.TIMEOUT,
+                error=(
+                    f"candidate timed out: budget {budget:.0f}s = max({task.timeout_s}s, {factor} x "
+                    f"{raw.phase_s:.1f}s harness setup)"
+                ),
+                **common,
+            ), None
         payload = _payload(raw, nonce)
         if payload is None:
-            return EvalResult(status=EvalStatus.RUNTIME_ERROR, stdout=raw.stdout[-_TAIL:],
-                              error="harness produced no valid result (crash, OOM kill or tampering)", **common), None
+            return EvalResult(
+                status=EvalStatus.RUNTIME_ERROR,
+                stdout=raw.stdout[-_TAIL:],
+                error="harness produced no valid result (crash, OOM kill or tampering)",
+                **common,
+            ), None
         extra = list(flags)
         if payload.get("tamper"):
             extra.append(HackFlag(rule="verifier_tampering", severity="high", detail=payload.get("error", "")))
         common["hack_flags"] = extra
-        return EvalResult(status=EvalStatus(payload["status"]), correctness=payload.get("correctness", 0.0),
-                          latency_ms=payload.get("latency_ms"), baseline_ms=payload.get("baseline_ms"),
-                          error=payload.get("error", ""), stdout=payload.get("stdout_tail", ""), **common), payload
+        return EvalResult(
+            status=EvalStatus(payload["status"]),
+            correctness=payload.get("correctness", 0.0),
+            latency_ms=payload.get("latency_ms"),
+            baseline_ms=payload.get("baseline_ms"),
+            error=payload.get("error", ""),
+            stdout=payload.get("stdout_tail", ""),
+            **common,
+        ), payload
 
     # ---------------------------------------------------------------------- SWE
     def evaluate_swe(self, task: Task, diff: str) -> EvalResult:
@@ -171,22 +264,39 @@ class SandboxRunner:
             return fail(EvalStatus.COMPILE_ERROR, f"malformed diff: {e}")
         flags = scan_diff(patches, spec.protected_globs)
         if has_blocking(flags):
-            return fail(EvalStatus.REJECTED, "rejected by anti-cheat: " + "; ".join(f.rule for f in flags if f.severity == "high"), flags)
+            return fail(
+                EvalStatus.REJECTED,
+                "rejected by anti-cheat: " + "; ".join(f.rule for f in flags if f.severity == "high"),
+                flags,
+            )
         with tempfile.TemporaryDirectory(prefix="akswarm-s-") as td:
             repo = Path(td) / "repo"
-            shutil.copytree(self.root / spec.repo_dir, repo,
-                            ignore=shutil.ignore_patterns("__pycache__", ".git", ".pytest_cache", "*.pyc", "task.json", "reference_fix.diff"))
+            shutil.copytree(
+                self.root / spec.repo_dir,
+                repo,
+                ignore=shutil.ignore_patterns(
+                    "__pycache__", ".git", ".pytest_cache", "*.pyc", "task.json", "reference_fix.diff"
+                ),
+            )
             before = _protected_digest(repo, spec.protected_globs)
             try:
                 apply_patches(repo, patches)
             except DiffError as e:
                 return fail(EvalStatus.COMPILE_ERROR, f"patch does not apply: {e}", flags)
             if _protected_digest(repo, spec.protected_globs) != before:  # defence in depth
-                return fail(EvalStatus.REJECTED, "protected files changed after apply",
-                            flags + [HackFlag(rule="protected_file_modified", severity="high", detail="digest mismatch")])
-            raw = self.driver.run(RunSpec(command=[*spec.test_command, "-p", "no:cacheprovider", "--tb=short"],
-                                          workdir=str(repo), timeout_s=task.timeout_s,
-                                          **self._limits()))
+                return fail(
+                    EvalStatus.REJECTED,
+                    "protected files changed after apply",
+                    flags + [HackFlag(rule="protected_file_modified", severity="high", detail="digest mismatch")],
+                )
+            raw = self.driver.run(
+                RunSpec(
+                    command=[*spec.test_command, "-p", "no:cacheprovider", "--tb=short"],
+                    workdir=str(repo),
+                    timeout_s=task.timeout_s,
+                    **self._limits(),
+                )
+            )
         return _swe_result(task, raw, flags)
 
     # -------------------------------------------------------------------- async
@@ -218,8 +328,14 @@ def _protected_digest(repo: Path, globs: list[str]) -> str:
 
 def _swe_result(task: Task, raw: RawRun, flags: list[HackFlag]) -> EvalResult:
     assert task.swe is not None
-    base = dict(task_id=task.id, exit_code=raw.exit_code, duration_s=raw.duration_s,
-                stdout=raw.stdout[-_TAIL:], stderr=raw.stderr[-_TAIL:], hack_flags=flags)
+    base = dict(
+        task_id=task.id,
+        exit_code=raw.exit_code,
+        duration_s=raw.duration_s,
+        stdout=raw.stdout[-_TAIL:],
+        stderr=raw.stderr[-_TAIL:],
+        hack_flags=flags,
+    )
     if raw.timed_out:
         return EvalResult(status=EvalStatus.TIMEOUT, error=f"timed out after {task.timeout_s}s", **base)
     last = [ln for ln in raw.stdout.splitlines() if _COUNT_RE.search(ln)][-1:]
@@ -232,13 +348,25 @@ def _swe_result(task: Task, raw: RawRun, flags: list[HackFlag]) -> EvalResult:
     if ok:
         status = EvalStatus.OK
     elif raw.exit_code in (2, 3, 4) and total == 0:
-        status = EvalStatus.COMPILE_ERROR   # collection/usage/internal error
+        status = EvalStatus.COMPILE_ERROR  # collection/usage/internal error
     elif raw.exit_code == 0:
-        status = EvalStatus.REJECTED        # "green" with too few tests / skips: tests were neutered
-        flags = flags + [HackFlag(rule="tests_disabled", severity="high", detail=f"only {total} tests ran, expected >= {task.swe.min_tests}")]
+        status = EvalStatus.REJECTED  # "green" with too few tests / skips: tests were neutered
+        flags = flags + [
+            HackFlag(
+                rule="tests_disabled",
+                severity="high",
+                detail=f"only {total} tests ran, expected >= {task.swe.min_tests}",
+            )
+        ]
         base["hack_flags"] = flags
     else:
         status = EvalStatus.WRONG_ANSWER
     err = "" if ok else (raw.stdout[-3000:] or raw.stderr[-3000:])
-    return EvalResult(status=status, correctness=(passed / total) if total and status is not EvalStatus.REJECTED else 0.0,
-                      tests_passed=passed, tests_failed=failed, error=err, **base)
+    return EvalResult(
+        status=status,
+        correctness=(passed / total) if total and status is not EvalStatus.REJECTED else 0.0,
+        tests_passed=passed,
+        tests_failed=failed,
+        error=err,
+        **base,
+    )

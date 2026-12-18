@@ -78,12 +78,19 @@ def bench_latency(driver_kind: str, image: str, n: int, task: Task, payload: str
         inner.append((ev.duration_s or 0.0) * 1e3)
         print(f"  {driver_kind:<6} {task.id:<22} {i + 1:>3}/{n}  {w * 1e3:8.0f} ms", end="\r", flush=True)
     print()
-    return {"driver": driver_kind, "task": task.id, "first_ms": first * 1e3, "wall_ms": pct(walls),
-            "driver_ms": pct(inner), "host_overhead_ms": pct([w - d for w, d in zip(walls, inner)])}
+    return {
+        "driver": driver_kind,
+        "task": task.id,
+        "first_ms": first * 1e3,
+        "wall_ms": pct(walls),
+        "driver_ms": pct(inner),
+        "host_overhead_ms": pct([w - d for w, d in zip(walls, inner, strict=False)]),
+    }
 
 
-def bench_scaling(driver_kind: str, image: str, actors: list[int], batch: int, task: Task,
-                  payload: str) -> list[dict[str, Any]]:
+def bench_scaling(
+    driver_kind: str, image: str, actors: list[int], batch: int, task: Task, payload: str
+) -> list[dict[str, Any]]:
     import ray
 
     from swarm.sandbox.ray_pool import DriverConfig, EvalPool, EvalRequest
@@ -96,7 +103,7 @@ def bench_scaling(driver_kind: str, image: str, actors: list[int], batch: int, t
         for k in actors:
             t0 = time.perf_counter()
             pool = EvalPool(cfg, num_actors=k)
-            pool.evaluate_many(reqs[:k])                       # actor start-up and first torch import, not timed
+            pool.evaluate_many(reqs[:k])  # actor start-up and first torch import, not timed
             startup = time.perf_counter() - t0
             t0 = time.perf_counter()
             res = pool.evaluate_many(reqs)
@@ -105,10 +112,19 @@ def bench_scaling(driver_kind: str, image: str, actors: list[int], batch: int, t
             ok = sum(r.passed for r in res)
             statuses = dict(Counter(r.status.value for r in res))
             failures = [f"{r.status.value}: {r.error[-300:]}" for r in res if not r.passed][:5]
-            out.append({"actors": k, "batch": batch, "passed": ok, "elapsed_s": elapsed,
-                        "evals_per_s": batch / elapsed, "startup_s": startup,
-                        "threads_per_eval": pool.cfg.threads,
-                        "statuses": statuses, "failures": failures})
+            out.append(
+                {
+                    "actors": k,
+                    "batch": batch,
+                    "passed": ok,
+                    "elapsed_s": elapsed,
+                    "evals_per_s": batch / elapsed,
+                    "startup_s": startup,
+                    "threads_per_eval": pool.cfg.threads,
+                    "statuses": statuses,
+                    "failures": failures,
+                }
+            )
             print(f"  {driver_kind:<6} actors={k:<2} {batch / elapsed:6.2f} evals/s  ({ok}/{batch} passed)", flush=True)
     finally:
         ray.shutdown()
@@ -121,8 +137,13 @@ def bench_scaling(driver_kind: str, image: str, actors: list[int], batch: int, t
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("--drivers", nargs="+", choices=["local", "docker"], default=None,
-                    help="default: local, plus docker if the sandbox image is available")
+    ap.add_argument(
+        "--drivers",
+        nargs="+",
+        choices=["local", "docker"],
+        default=None,
+        help="default: local, plus docker if the sandbox image is available",
+    )
     ap.add_argument("--image", default="akswarm-sandbox")
     ap.add_argument("--n", type=int, default=30, help="timed evaluations per latency row (after one untimed)")
     ap.add_argument("--scan-n", type=int, default=2000)
@@ -154,27 +175,77 @@ def main() -> int:
             scaling[d] = bench_scaling(d, a.image, a.actors, a.batch, kernel_task, kernel_src)
     data["scaling"] = scaling
 
-    parts = [f"## Sandbox telemetry", f"<sub>{env_line(env)}</sub>",
-             "### Anti-cheat scan cost (µs, host side, before any execution)",
-             md_table(["Stage", "p50", "p95", "p99", "n"], data["scan_us"])]
+    parts = [
+        "## Sandbox telemetry",
+        f"<sub>{env_line(env)}</sub>",
+        "### Anti-cheat scan cost (µs, host side, before any execution)",
+        md_table(["Stage", "p50", "p95", "p99", "n"], data["scan_us"]),
+    ]
     if latency:
-        parts += ["### End-to-end evaluation latency (ms)",
-                  "Wall = host call to `SandboxRunner` (scan, staging, driver, parse). Driver = the isolated "
-                  "process alone. Kernel rows include warmup 10 + 30 timed iterations, each preceded by a "
-                  "128 MiB cache flush, for both candidate and reference.",
-                  md_table(["Driver", "Task", "First call", "Wall p50", "p95", "p99", "max", "Driver p50",
-                            "Host overhead p50", "n"],
-                           [[r["driver"], r["task"], r["first_ms"], r["wall_ms"]["p50"], r["wall_ms"]["p95"],
-                             r["wall_ms"]["p99"], r["wall_ms"]["max"], r["driver_ms"]["p50"],
-                             r["host_overhead_ms"]["p50"], r["wall_ms"]["n"]] for r in latency])]
+        parts += [
+            "### End-to-end evaluation latency (ms)",
+            "Wall = host call to `SandboxRunner` (scan, staging, driver, parse). Driver = the isolated "
+            "process alone. Kernel rows include warmup 10 + 30 timed iterations, each preceded by a "
+            "128 MiB cache flush, for both candidate and reference.",
+            md_table(
+                [
+                    "Driver",
+                    "Task",
+                    "First call",
+                    "Wall p50",
+                    "p95",
+                    "p99",
+                    "max",
+                    "Driver p50",
+                    "Host overhead p50",
+                    "n",
+                ],
+                [
+                    [
+                        r["driver"],
+                        r["task"],
+                        r["first_ms"],
+                        r["wall_ms"]["p50"],
+                        r["wall_ms"]["p95"],
+                        r["wall_ms"]["p99"],
+                        r["wall_ms"]["max"],
+                        r["driver_ms"]["p50"],
+                        r["host_overhead_ms"]["p50"],
+                        r["wall_ms"]["n"],
+                    ]
+                    for r in latency
+                ],
+            ),
+        ]
     for d, rows in scaling.items():
-        parts += [f"### EvalPool scaling ({d} driver, {a.batch} × `{KERNEL_TASK}`)",
-                  md_table(["Ray actors", "Threads / eval", "Evals / s", "Speedup", "Efficiency", "Passed",
-                            "Statuses", "Start-up (s)"],
-                           [[r["actors"], r.get("threads_per_eval") or "default", r["evals_per_s"],
-                             f"{r['speedup']:.2f}×", f"{r['efficiency']:.0%}", f"{r['passed']}/{r['batch']}",
-                             ", ".join(f"{k} {v}" for k, v in sorted(r["statuses"].items())), r["startup_s"]]
-                            for r in rows])]
+        parts += [
+            f"### EvalPool scaling ({d} driver, {a.batch} × `{KERNEL_TASK}`)",
+            md_table(
+                [
+                    "Ray actors",
+                    "Threads / eval",
+                    "Evals / s",
+                    "Speedup",
+                    "Efficiency",
+                    "Passed",
+                    "Statuses",
+                    "Start-up (s)",
+                ],
+                [
+                    [
+                        r["actors"],
+                        r.get("threads_per_eval") or "default",
+                        r["evals_per_s"],
+                        f"{r['speedup']:.2f}×",
+                        f"{r['efficiency']:.0%}",
+                        f"{r['passed']}/{r['batch']}",
+                        ", ".join(f"{k} {v}" for k, v in sorted(r["statuses"].items())),
+                        r["startup_s"],
+                    ]
+                    for r in rows
+                ],
+            ),
+        ]
     md = "\n\n".join(parts)
     out = save("sandbox", env, data, md)
     print("\n" + md + f"\n\nsaved to {out}")

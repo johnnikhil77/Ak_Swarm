@@ -1,4 +1,6 @@
-import io, json, logging, sys
+import io
+import json
+import sys
 from pathlib import Path
 
 import pytest
@@ -6,7 +8,7 @@ from pydantic import ValidationError
 
 from akswarm.config import SandboxConfig, SwarmConfig
 from akswarm.hardware import HardwareUnavailableError, detect_hardware, resolve_device
-from akswarm.observability import JsonFormatter, configure_logging, get_logger, log_event, metrics, span
+from akswarm.observability import configure_logging, get_logger, metrics, span
 from akswarm.sandbox.docker import DockerSandbox
 from akswarm.swarm import make_code_scorer
 from akswarm.types import ExecutionRequest
@@ -49,7 +51,7 @@ def test_logging_and_metrics():
         pass
     with pytest.raises(RuntimeError), span("bad", get_logger("t")):
         raise RuntimeError("boom")
-    lines = [json.loads(l) for l in buf.getvalue().splitlines()]
+    lines = [json.loads(line) for line in buf.getvalue().splitlines()]
     assert lines[0]["event"] == "unit.done" and lines[0]["k"] == 1
     assert lines[1]["event"] == "bad.failed" and lines[1]["level"] == "ERROR"
     snap = metrics.snapshot()
@@ -60,8 +62,16 @@ def test_logging_and_metrics():
 def test_docker_command_hardening():
     cmd = DockerSandbox().build_command("n")
     s = " ".join(cmd)
-    for flag in ["--network none", "--read-only", "--cap-drop ALL", "no-new-privileges",
-                 "--pids-limit", "--memory 256m", "--user 65534:65534", "--rm"]:
+    for flag in [
+        "--network none",
+        "--read-only",
+        "--cap-drop ALL",
+        "no-new-privileges",
+        "--pids-limit",
+        "--memory 256m",
+        "--user 65534:65534",
+        "--rm",
+    ]:
         assert flag in s
     assert cmd[-3:] == ["python", "-I", "-"]
     assert "bridge" in " ".join(DockerSandbox(SandboxConfig(network=True)).build_command("n"))
@@ -97,9 +107,15 @@ def test_code_scorer(sandbox):
 @pytest.mark.docker
 def test_real_docker_isolation():
     import subprocess
+
     sb = DockerSandbox()
     have = subprocess.run(["docker", "image", "inspect", sb.config.image], capture_output=True).returncode == 0
     if not have:
         pytest.skip(f"image {sb.config.image} not present locally")
-    r = sb.run(ExecutionRequest(code="import socket\ntry:\n socket.create_connection(('1.1.1.1',53),2)\n print('NET')\nexcept OSError: print('NONET')", timeout_s=30))
+    r = sb.run(
+        ExecutionRequest(
+            code="import socket\ntry:\n socket.create_connection(('1.1.1.1',53),2)\n print('NET')\nexcept OSError: print('NONET')",
+            timeout_s=30,
+        )
+    )
     assert r.stdout.strip() == "NONET"

@@ -24,9 +24,7 @@ def detect_hardware() -> HardwareInfo:
     return HardwareInfo(
         torch_version=torch.__version__,
         cuda_available=cuda,
-        cuda_device_names=[torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())]
-        if cuda
-        else [],
+        cuda_device_names=[torch.cuda.get_device_name(i) for i in range(torch.cuda.device_count())] if cuda else [],
         bf16_supported=bool(cuda and torch.cuda.is_bf16_supported()),
     )
 

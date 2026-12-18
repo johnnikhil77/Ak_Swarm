@@ -28,7 +28,7 @@ from swarm.rl.buffer import CurriculumBuffer
 from swarm.rl.config import GRPOTrainConfig
 from swarm.rl.lora import ReferenceProvider
 from swarm.rl.rewards import RewardEngine, ScoredCompletion
-from swarm.rl.rollout import GroupRollout, RolloutWorker
+from swarm.rl.rollout import RolloutWorker
 
 log = logging.getLogger("swarm.rl")
 
@@ -38,10 +38,10 @@ class StepMetrics(BaseModel):
     step: int
     reward_mean: float
     reward_std: float
-    pass_rate: float            # fraction of completions that fully passed verification
+    pass_rate: float  # fraction of completions that fully passed verification
     format_rate: float
-    hack_rate: float            # fraction flagged high-severity by the anti-cheat guardrails
-    zero_std_groups: float      # fraction of groups with no learning signal (all rewards equal)
+    hack_rate: float  # fraction flagged high-severity by the anti-cheat guardrails
+    zero_std_groups: float  # fraction of groups with no learning signal (all rewards equal)
     loss: float
     kl: float
     clip_frac: float
@@ -53,20 +53,29 @@ class StepMetrics(BaseModel):
 
 @dataclass
 class TrainBatch:
-    prompts: Tensor           # [B, P] already repeated per completion
+    prompts: Tensor  # [B, P] already repeated per completion
     prompt_mask: Tensor
-    completions: Tensor       # [B, C]
+    completions: Tensor  # [B, C]
     comp_mask: Tensor
-    advantages: Tensor        # [B]
-    old_logp: Tensor          # [B, C]
-    ref_logp: Tensor | None   # [B, C]
+    advantages: Tensor  # [B]
+    old_logp: Tensor  # [B, C]
+    ref_logp: Tensor | None  # [B, C]
 
 
 class SwarmGRPOTrainer:
-    def __init__(self, policy: HFPolicy, tokenizer: Any, tasks: list[Task], evaluator: Any, cfg: GRPOTrainConfig,
-                 buffer: CurriculumBuffer | None = None, eos_id: int | None = None, pad_id: int | None = None,
-                 out_dir: str | Path | None = None,
-                 listener: Callable[[StepMetrics, list[ScoredCompletion]], None] | None = None) -> None:
+    def __init__(
+        self,
+        policy: HFPolicy,
+        tokenizer: Any,
+        tasks: list[Task],
+        evaluator: Any,
+        cfg: GRPOTrainConfig,
+        buffer: CurriculumBuffer | None = None,
+        eos_id: int | None = None,
+        pad_id: int | None = None,
+        out_dir: str | Path | None = None,
+        listener: Callable[[StepMetrics, list[ScoredCompletion]], None] | None = None,
+    ) -> None:
         self.listener = listener
         self.cfg = cfg
         self.device = resolve_device(cfg.device)
@@ -77,8 +86,18 @@ class SwarmGRPOTrainer:
         self.buffer = buffer or CurriculumBuffer(tasks, cfg.curriculum, cfg.seed)
         self.engine = RewardEngine(evaluator, cfg.reward)
         self.gen = torch.Generator(device=self.device).manual_seed(cfg.seed)
-        self.worker = RolloutWorker(self.policy, tokenizer, self.device, cfg.group_size, cfg.max_prompt_tokens,
-                                    cfg.max_new_tokens, cfg.temperature, self.eos_id, self.pad_id, self.gen)
+        self.worker = RolloutWorker(
+            self.policy,
+            tokenizer,
+            self.device,
+            cfg.group_size,
+            cfg.max_prompt_tokens,
+            cfg.max_new_tokens,
+            cfg.temperature,
+            self.eos_id,
+            self.pad_id,
+            self.gen,
+        )
         self.ref = ReferenceProvider(self.policy, cfg.lora.enabled) if cfg.beta > 0 else None
         params = [p for p in self.policy.parameters() if p.requires_grad]
         if not params:
@@ -118,8 +137,16 @@ class SwarmGRPOTrainer:
         for lo in range(0, n, mb):
             hi = min(lo + mb, n)
             logp = self._logp(self.policy, b, lo, hi)
-            loss, st = grpo_loss(logp, b.old_logp[lo:hi], b.advantages[lo:hi], b.comp_mask[lo:hi], cfg.clip_eps,
-                                 cfg.beta, None if b.ref_logp is None else b.ref_logp[lo:hi], cfg.loss_agg)
+            loss, st = grpo_loss(
+                logp,
+                b.old_logp[lo:hi],
+                b.advantages[lo:hi],
+                b.comp_mask[lo:hi],
+                cfg.clip_eps,
+                cfg.beta,
+                None if b.ref_logp is None else b.ref_logp[lo:hi],
+                cfg.loss_agg,
+            )
             tok_mb = float(b.comp_mask[lo:hi].sum())
             scale = (hi - lo) / n if cfg.loss_agg == "seq_mean" else tok_mb / tok_total
             (loss * scale).backward()  # type: ignore[no-untyped-call]
@@ -134,15 +161,23 @@ class SwarmGRPOTrainer:
         self.step_idx += 1
         tasks = self.buffer.sample(cfg.prompts_per_step)
         ro = self.worker.collect(tasks)
-        scored = asyncio.run(self.engine.score_batch(
-            [(ro.tasks[i // cfg.group_size], t) for i, t in enumerate(ro.texts)]))
+        scored = asyncio.run(
+            self.engine.score_batch([(ro.tasks[i // cfg.group_size], t) for i, t in enumerate(ro.texts)])
+        )
         rewards = torch.tensor([s.reward.total for s in scored], dtype=torch.float64).view(len(tasks), cfg.group_size)
-        flat_group = rewards.std(dim=1, unbiased=False) < 1e-6      # identical rewards => no learning signal
+        flat_group = rewards.std(dim=1, unbiased=False) < 1e-6  # identical rewards => no learning signal
         adv_g = group_advantages(rewards, cfg.adv_eps)
-        adv_g[flat_group] = 0.0                                      # kill float rounding residue exactly
+        adv_g[flat_group] = 0.0  # kill float rounding residue exactly
         adv = adv_g.float().view(-1).to(self.device)
-        b = TrainBatch(ro.prompts.repeat_interleave(cfg.group_size, 0), ro.prompt_mask.repeat_interleave(cfg.group_size, 0),
-                       ro.completions, ro.comp_mask, adv, torch.empty(0), None)
+        b = TrainBatch(
+            ro.prompts.repeat_interleave(cfg.group_size, 0),
+            ro.prompt_mask.repeat_interleave(cfg.group_size, 0),
+            ro.completions,
+            ro.comp_mask,
+            adv,
+            torch.empty(0),
+            None,
+        )
         b.old_logp, b.ref_logp = self._frozen_logps(b)
 
         loss = kl = clip = gnorm = 0.0
@@ -154,14 +189,21 @@ class SwarmGRPOTrainer:
 
         self._update_buffer(tasks, scored)
         m = StepMetrics(
-            step=self.step_idx, reward_mean=float(rewards.mean()), reward_std=float(rewards.std(unbiased=False)),
+            step=self.step_idx,
+            reward_mean=float(rewards.mean()),
+            reward_std=float(rewards.std(unbiased=False)),
             pass_rate=sum(s.passed for s in scored) / len(scored),
             format_rate=sum(s.parsed.format_ok for s in scored) / len(scored),
             hack_rate=sum(s.hacked for s in scored) / len(scored),
             zero_std_groups=float(flat_group.float().mean()),
-            loss=loss, kl=kl, clip_frac=clip, grad_norm=gnorm,
+            loss=loss,
+            kl=kl,
+            clip_frac=clip,
+            grad_norm=gnorm,
             mean_completion_tokens=float(ro.comp_mask.sum(1).float().mean()),
-            sandbox_evals=self.engine.executed, tasks=[t.id for t in tasks])
+            sandbox_evals=self.engine.executed,
+            tasks=[t.id for t in tasks],
+        )
         log.info("grpo.step %s", m.model_dump_json())
         if self.listener:
             self.listener(m, scored)
@@ -174,9 +216,14 @@ class SwarmGRPOTrainer:
         G = self.cfg.group_size
         for i, t in enumerate(tasks):
             grp = scored[i * G : (i + 1) * G]
-            self.buffer.record(t.id, [s.passed for s in grp], [
-                (s.reward.total, Attempt(think=s.parsed.think, code=s.parsed.code, eval=s.eval, reward=s.reward))
-                for s in grp])
+            self.buffer.record(
+                t.id,
+                [s.passed for s in grp],
+                [
+                    (s.reward.total, Attempt(think=s.parsed.think, code=s.parsed.code, eval=s.eval, reward=s.reward))
+                    for s in grp
+                ],
+            )
 
     # ----------------------------------------------------------------- loop
     def train(self, steps: int | None = None) -> list[StepMetrics]:

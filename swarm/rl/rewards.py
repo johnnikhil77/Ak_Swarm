@@ -17,7 +17,7 @@ from swarm.search.parsing import ParsedCompletion, parse_completion
 class ScoredCompletion:
     task_id: str
     parsed: ParsedCompletion
-    eval: EvalResult | None          # None => nothing executable (format failure), sandbox not used
+    eval: EvalResult | None  # None => nothing executable (format failure), sandbox not used
     reward: RewardBreakdown
 
     @property
@@ -30,10 +30,14 @@ class ScoredCompletion:
 
 
 class RewardEngine:
-    def __init__(self, evaluator: Evaluator, cfg: RewardConfig,
-                 parse: Callable[[str, TaskKind], ParsedCompletion] = parse_completion) -> None:
+    def __init__(
+        self,
+        evaluator: Evaluator,
+        cfg: RewardConfig,
+        parse: Callable[[str, TaskKind], ParsedCompletion] = parse_completion,
+    ) -> None:
         self.evaluator, self.cfg, self.parse = evaluator, cfg, parse
-        self.executed = 0      # sandbox evaluations actually run (after in-batch dedup)
+        self.executed = 0  # sandbox evaluations actually run (after in-batch dedup)
         self.deduped = 0
 
     async def score_batch(self, items: list[tuple[Task, str]]) -> list[ScoredCompletion]:
@@ -60,4 +64,3 @@ class RewardEngine:
             basis = ev or EvalResult(task_id=t.id, status=EvalStatus.COMPILE_ERROR, error="no code block")
             scored.append(ScoredCompletion(t.id, p, ev, compute_reward(self.cfg, p.format_ok, basis)))
         return scored
-

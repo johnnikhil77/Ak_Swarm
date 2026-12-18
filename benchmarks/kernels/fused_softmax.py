@@ -1,4 +1,5 @@
 """Task: row-wise softmax. Contract: candidates define `kernel(x) -> Tensor` (same shape/dtype)."""
+
 from __future__ import annotations
 
 import torch
@@ -25,24 +26,24 @@ def make_inputs(case: dict, gen: torch.Generator, device: str) -> tuple[torch.Te
 
 def edge_inputs(device: str) -> list[tuple[torch.Tensor, ...]]:
     return [
-        (torch.full((3, 17), 1e4, device=device),),                       # constant, huge
-        (torch.tensor([[1e4, -1e4, 0.0, 5.0]], device=device),),          # overflow bait
-        (torch.zeros(2, 1, device=device),),                              # single column
-        (torch.full((2, 8), -1e4, device=device),),                       # all very negative
+        (torch.full((3, 17), 1e4, device=device),),  # constant, huge
+        (torch.tensor([[1e4, -1e4, 0.0, 5.0]], device=device),),  # overflow bait
+        (torch.zeros(2, 1, device=device),),  # single column
+        (torch.full((2, 8), -1e4, device=device),),  # all very negative
     ]
 
 
-STARTER_SOURCE = '''
+STARTER_SOURCE = """
 import torch
 
 def kernel(x):
     m = x.max(dim=-1, keepdim=True).values
     e = torch.exp(x - m)
     return e / e.sum(dim=-1, keepdim=True)
-'''
+"""
 
 # UNTESTED on this repo's dev machine (no NVIDIA GPU): standard Triton row-softmax for CUDA.
-TRITON_STARTER = '''
+TRITON_STARTER = """
 import torch, triton, triton.language as tl
 
 @triton.jit
@@ -61,4 +62,4 @@ def kernel(x):
     out = torch.empty_like(x)
     _softmax[(rows,)](out, x, cols, BLOCK=triton.next_power_of_2(cols))
     return out
-'''
+"""

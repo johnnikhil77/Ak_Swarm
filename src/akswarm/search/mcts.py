@@ -113,7 +113,9 @@ class MCTS(Generic[S, A]):
                 cur.total += value
                 cur = cur.parent
         stats = tuple(
-            ActionStat(cast(A, c.action), c.visits, c.total / c.visits)  # children always carry the action that created them
+            ActionStat(
+                cast(A, c.action), c.visits, c.total / c.visits
+            )  # children always carry the action that created them
             for c in root.children
         )
         best = max(stats, key=lambda s: (s.visits, s.mean_value))

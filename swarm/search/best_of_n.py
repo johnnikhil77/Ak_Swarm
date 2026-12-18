@@ -17,10 +17,17 @@ from swarm.search.evaluators import Evaluator
 
 
 class BestOfNRefine:
-    def __init__(self, client: LLMClient, evaluator: Evaluator, config: SearchConfig,
-                 listener: Callable[[SearchState, list[TreeNode]], None] | None = None) -> None:
+    def __init__(
+        self,
+        client: LLMClient,
+        evaluator: Evaluator,
+        config: SearchConfig,
+        listener: Callable[[SearchState, list[TreeNode]], None] | None = None,
+    ) -> None:
         self.cfg = config
-        self.expander = Expander(client, evaluator, config.reward, config.mcts.history_limit, config.mcts.prior_temperature, listener)
+        self.expander = Expander(
+            client, evaluator, config.reward, config.mcts.history_limit, config.mcts.prior_temperature, listener
+        )
 
     async def run(self, task: Task) -> SearchResult:
         b = self.cfg.best_of_n

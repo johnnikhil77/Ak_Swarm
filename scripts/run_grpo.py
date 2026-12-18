@@ -1,7 +1,7 @@
 """Closed-loop RLVR (GRPO) training with sandbox-verified rewards, recorded to the run registry.
 
-  python scripts/run_grpo.py --toy --steps 2                 # wiring check: tiny random model, real sandbox rewards
-  python scripts/run_grpo.py --config configs/grpo_train.yaml --tasks all   # real model (DOWNLOADS weights from the HF Hub)
+python scripts/run_grpo.py --toy --steps 2                 # wiring check: tiny random model, real sandbox rewards
+python scripts/run_grpo.py --config configs/grpo_train.yaml --tasks all   # real model (DOWNLOADS weights from the HF Hub)
 """
 
 from __future__ import annotations
@@ -9,7 +9,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1]))  # this repo wins over any other editable install of `swarm`
+sys.path.insert(
+    0, str(Path(__file__).resolve().parents[1])
+)  # this repo wins over any other editable install of `swarm`
 
 import argparse
 import json
@@ -49,9 +51,19 @@ def main(args: argparse.Namespace) -> int:
     ids = list(all_tasks) if args.tasks == ["all"] else args.tasks
     if args.toy:
         ids = ["kernel-fused-softmax"]
-        cfg = cfg.model_copy(update={"device": "cpu", "prompts_per_step": 1, "group_size": 8, "max_prompt_tokens": 16,
-                                     "max_new_tokens": 8, "lr": 3e-3, "beta": 0.0, "micro_batch_size": 8,
-                                     "lora": LoRASettings(enabled=False)})
+        cfg = cfg.model_copy(
+            update={
+                "device": "cpu",
+                "prompts_per_step": 1,
+                "group_size": 8,
+                "max_prompt_tokens": 16,
+                "max_new_tokens": 8,
+                "lr": 3e-3,
+                "beta": 0.0,
+                "micro_batch_size": 8,
+                "lora": LoRASettings(enabled=False),
+            }
+        )
     unknown = [i for i in ids if i not in all_tasks]
     if unknown:
         print(f"unknown task ids: {unknown}; available: {sorted(all_tasks)}", file=sys.stderr)
@@ -62,14 +74,25 @@ def main(args: argparse.Namespace) -> int:
         return 2
     if args.toy:
         from swarm.rl.toy import ToyTokenizer, build_toy_policy
+
         policy, tok = build_toy_policy(cfg.seed), ToyTokenizer()
     else:
         from swarm.rl.lora import load_policy
+
         policy, tok = load_policy(cfg)
     tel = Telemetry(RunRegistry(args.db))
-    run_id = tel.start_run("train", "grpo-toy" if args.toy else "grpo", {"args": vars(args), "train": json.loads(cfg.model_dump_json())})
-    trainer = SwarmGRPOTrainer(policy, tok, [all_tasks[i] for i in ids], RunnerEvaluator(SandboxRunner(driver)), cfg,
-                               out_dir=args.out_dir, listener=tel.train_listener(run_id))
+    run_id = tel.start_run(
+        "train", "grpo-toy" if args.toy else "grpo", {"args": vars(args), "train": json.loads(cfg.model_dump_json())}
+    )
+    trainer = SwarmGRPOTrainer(
+        policy,
+        tok,
+        [all_tasks[i] for i in ids],
+        RunnerEvaluator(SandboxRunner(driver)),
+        cfg,
+        out_dir=args.out_dir,
+        listener=tel.train_listener(run_id),
+    )
     log.info("run.start", run_id=run_id, tasks=ids, toy=args.toy, device=str(trainer.device))
     try:
         hist = trainer.train(args.steps)

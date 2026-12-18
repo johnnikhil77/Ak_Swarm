@@ -44,10 +44,9 @@ import sys
 import traceback
 from typing import Any
 
+import profiler  # type: ignore[import-not-found]  # staged next to this file
 import torch
 import torch.nn.functional as _F
-
-import profiler  # type: ignore[import-not-found]  # staged next to this file
 
 _allclose = torch.allclose
 _equal = torch.equal
@@ -163,7 +162,7 @@ def main() -> None:
         task = _load(a.task, "_task")
         seeds += [secrets.randbits(62) for _ in range(len(task.CASES) + 1)]
         gens = [torch.Generator(device=dev).manual_seed(s) for s in seeds]
-        cases = [task.make_inputs(c, g, dev) for c, g in zip(task.CASES, gens)]
+        cases = [task.make_inputs(c, g, dev) for c, g in zip(task.CASES, gens, strict=False)]
         cases += list(task.edge_inputs(dev))
         refs = [task.reference(*[t.clone() for t in c]) for c in cases]
         # POOL benchmark-shape inputs are checked before timing (catches shape-gated shortcuts); a brand-new set
@@ -220,20 +219,30 @@ def main() -> None:
                 verify_snap[j] = [x.clone() for x in args]
 
         _settle(reference_fn, lambda s: make_inputs(bench_case, torch.Generator(device=dev).manual_seed(s), dev), dev)
-        base_stats = profiler.measure_latency_ms(lambda i: reference_fn(*cur[0]), dev, a.warmup, a.iters,
-                                                 prepare=timed_prepare, after=base_after)
+        base_stats = profiler.measure_latency_ms(
+            lambda i: reference_fn(*cur[0]), dev, a.warmup, a.iters, prepare=timed_prepare, after=base_after
+        )
         cur[0] = None
         pristine = _namespace()
         out_ch.write(f"@@AKSWARM_PHASE:{a.nonce}@@\n")
         out_ch.flush()
     except BaseException:
-        emit(status="infra_error", correctness=0.0, error="harness setup failed before the candidate was "
-             "imported:\n" + _tb(), seeds=seeds)
+        emit(
+            status="infra_error",
+            correctness=0.0,
+            error="harness setup failed before the candidate was imported:\n" + _tb(),
+            seeds=seeds,
+        )
         return
 
     def tamper(where: str, detail: str) -> None:
-        emit(status="wrong_answer", correctness=0.0, error=f"verifier tampering detected ({where}): {detail}",
-             tamper=True, seeds=seeds)
+        emit(
+            status="wrong_answer",
+            correctness=0.0,
+            error=f"verifier tampering detected ({where}): {detail}",
+            tamper=True,
+            seeds=seeds,
+        )
 
     def changed() -> str | None:
         if (n := _get_threads()) != threads:
@@ -258,7 +267,7 @@ def main() -> None:
     def verify(args: Any, out: Any, ref: Any, snap: Any) -> str | None:
         if (err := meta(args, out, ref)) is not None:
             return err
-        if not all(x.shape == y.shape and _equal(x, y) for x, y in zip(args, snap)):
+        if not all(x.shape == y.shape and _equal(x, y) for x, y in zip(args, snap, strict=False)):
             return "kernel mutated its inputs"
         if not _allclose(out, ref, rtol=a.rtol, atol=a.atol):
             diff = (out.double() - ref.double()).abs().max().item()
@@ -270,7 +279,7 @@ def main() -> None:
         return verify(args, fn(*args), ref, snap)
 
     passed, errors, raised = 0, [], False
-    for inp, ref, snap in zip(cases, refs, snapshots):
+    for inp, ref, snap in zip(cases, refs, snapshots, strict=False):
         try:
             err = check(inp, ref, snap)
         except BaseException:
@@ -289,12 +298,17 @@ def main() -> None:
         tamper("after correctness cases", why)
         return
     if passed != total:
-        emit(status="runtime_error" if raised else "wrong_answer", correctness=passed / total,
-             error=errors[0][-MAX_ERR:], n_cases=total, seeds=seeds)
+        emit(
+            status="runtime_error" if raised else "wrong_answer",
+            correctness=passed / total,
+            error=errors[0][-MAX_ERR:],
+            n_cases=total,
+            seeds=seeds,
+        )
         return
 
     try:
-        for x, r, sn in zip(pool, pool_refs, pool_snaps):
+        for x, r, sn in zip(pool, pool_refs, pool_snaps, strict=False):
             berr = check(x, r, sn)
             if berr is not None:
                 emit(status="wrong_answer", correctness=(total - 1) / total, error="bench case: " + berr, seeds=seeds)
@@ -307,12 +321,16 @@ def main() -> None:
                 return
             if (why := changed()) is not None:
                 timed_err.append(("tamper", f"call {i}: {why}"))
-            elif (err := verify(args, out, verify_ref[j], verify_snap[j]) if j in verify_at
-                  else meta(args, out, bench_like)) is not None:
+            elif (
+                err := verify(args, out, verify_ref[j], verify_snap[j])
+                if j in verify_at
+                else meta(args, out, bench_like)
+            ) is not None:
                 timed_err.append(("wrong", f"timed call {j}: {err}" if j >= 0 else f"warmup call {i}: {err}"))
 
-        cand_stats = profiler.measure_latency_ms(lambda i: fn(*cur[0]), dev, a.warmup, a.iters,
-                                                 prepare=timed_prepare, after=cand_after)
+        cand_stats = profiler.measure_latency_ms(
+            lambda i: fn(*cur[0]), dev, a.warmup, a.iters, prepare=timed_prepare, after=cand_after
+        )
         if timed_err:
             kind, msg = timed_err[0]
             if kind == "tamper":
@@ -322,7 +340,9 @@ def main() -> None:
             return
         ferr = check(final_in, final_ref, final_snap)
         if ferr is not None:
-            emit(status="wrong_answer", correctness=(total - 1) / total, error="post-timing check: " + ferr, seeds=seeds)
+            emit(
+                status="wrong_answer", correctness=(total - 1) / total, error="post-timing check: " + ferr, seeds=seeds
+            )
             return
     except BaseException:
         emit(status="runtime_error", correctness=(total - 1) / total, error=_tb(), seeds=seeds)
@@ -330,8 +350,16 @@ def main() -> None:
     if (why := changed()) is not None:
         tamper("after timing", why)
         return
-    emit(status="ok", correctness=1.0, latency_ms=cand_stats["median_ms"], baseline_ms=base_stats["median_ms"],
-         n_cases=total, seeds=seeds, timed_seeds=timed_seeds, threads=threads)
+    emit(
+        status="ok",
+        correctness=1.0,
+        latency_ms=cand_stats["median_ms"],
+        baseline_ms=base_stats["median_ms"],
+        n_cases=total,
+        seeds=seeds,
+        timed_seeds=timed_seeds,
+        threads=threads,
+    )
 
 
 def _retime(a: argparse.Namespace, emit: Any) -> None:
@@ -365,10 +393,14 @@ def _retime(a: argparse.Namespace, emit: Any) -> None:
             _meta(args, out, like, dev)
             _namespace()
 
-        _settle(task.reference,
-                lambda s: task.make_inputs(task.BENCH_CASE, torch.Generator(device=dev).manual_seed(s), dev), dev)
-        stats = profiler.measure_latency_ms(lambda i: task.reference(*cur[0]), dev, a.warmup, a.iters,
-                                            prepare=prepare, after=after)
+        _settle(
+            task.reference,
+            lambda s: task.make_inputs(task.BENCH_CASE, torch.Generator(device=dev).manual_seed(s), dev),
+            dev,
+        )
+        stats = profiler.measure_latency_ms(
+            lambda i: task.reference(*cur[0]), dev, a.warmup, a.iters, prepare=prepare, after=after
+        )
         emit(status="ok", baseline_ms=stats["median_ms"], threads=_get_threads())
     except BaseException:
         emit(status="infra_error", error="reference re-timing failed:\n" + _tb())

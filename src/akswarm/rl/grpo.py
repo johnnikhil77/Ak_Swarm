@@ -132,8 +132,10 @@ class GRPOTrainer:
         pm = None if prompt_mask is None else prompt_mask.to(self.device).repeat_interleave(cfg.group_size, dim=0)
         gen_fn = getattr(self.policy, "generate_tokens", None)
         if gen_fn is not None:
-            return cast(tuple[Tensor, Tensor],
-                        gen_fn(seq, pm, cfg.max_new_tokens, cfg.temperature, self.eos_id, self.pad_id, self.gen))
+            return cast(
+                tuple[Tensor, Tensor],
+                gen_fn(seq, pm, cfg.max_new_tokens, cfg.temperature, self.eos_id, self.pad_id, self.gen),
+            )
         if pm is not None:
             raise ValueError("prompt_mask requires a policy with generate_tokens (e.g. HFPolicy)")
         B = seq.shape[0]
@@ -188,6 +190,12 @@ class GRPOTrainer:
         out = {"reward_mean": float(rewards.mean()), "loss": loss_v,
                "kl": stats.kl, "clip_frac": stats.clip_frac}  # fmt: skip
         metrics.observe("grpo.reward_mean", out["reward_mean"])
-        log_event(_log, "grpo.step", reward_mean=out["reward_mean"], loss=out["loss"], kl=out["kl"],
-                  clip_frac=out["clip_frac"])
+        log_event(
+            _log,
+            "grpo.step",
+            reward_mean=out["reward_mean"],
+            loss=out["loss"],
+            kl=out["kl"],
+            clip_frac=out["clip_frac"],
+        )
         return out

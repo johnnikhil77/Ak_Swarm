@@ -18,7 +18,7 @@ class RewardConfig(BaseModel):
     format_weight: float = Field(default=0.1, ge=0)
     correctness_weight: float = Field(default=1.0, ge=0)
     speedup_weight: float = Field(default=1.0, ge=0)
-    speedup_max: float = Field(default=2.0, gt=0)       # R_max, in log-space (e^2 = 7.4x)
+    speedup_max: float = Field(default=2.0, gt=0)  # R_max, in log-space (e^2 = 7.4x)
     hack_penalty_high: float = Field(default=2.0, ge=0)
     hack_penalty_low: float = Field(default=0.1, ge=0)
 
@@ -32,8 +32,9 @@ def compute_reward(cfg: RewardConfig, format_ok: bool, ev: EvalResult) -> Reward
     sp = ev.speedup
     speedup = cfg.speedup_weight * min(max(math.log(sp), 0.0), cfg.speedup_max) if sp is not None else 0.0
     penalty = sum(cfg.hack_penalty_high if f.severity == "high" else cfg.hack_penalty_low for f in ev.hack_flags)
-    return RewardBreakdown(format=cfg.format_weight if format_ok else 0.0, correctness=correctness,
-                           speedup=speedup, hack_penalty=penalty)
+    return RewardBreakdown(
+        format=cfg.format_weight if format_ok else 0.0, correctness=correctness, speedup=speedup, hack_penalty=penalty
+    )
 
 
 def normalize(cfg: RewardConfig, total: float) -> float:

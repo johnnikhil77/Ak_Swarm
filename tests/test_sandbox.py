@@ -7,7 +7,7 @@ from pydantic import ValidationError
 
 from swarm.core.hardware import detect
 from swarm.core.schemas import MAX_TIMING_DRIFT, EvalResult, EvalStatus, RewardBreakdown, SweSpec, Task, TaskKind
-from swarm.core.tasks import BENCH_ROOT, load_all_tasks, load_kernel_module, load_kernel_tasks
+from swarm.core.tasks import BENCH_ROOT, load_all_tasks, load_kernel_module
 from swarm.sandbox.anticheat import has_blocking, scan_diff, scan_kernel_source
 from swarm.sandbox.diffs import DiffError, apply_patches, parse_unified_diff
 from swarm.sandbox.isolation import DockerDriver, IsolationDriver, LocalDriver, RawRun, RunSpec
@@ -33,7 +33,9 @@ def test_schemas():
         Task(id="X!", kind=TaskKind.SWE, title="t", prompt="p", swe=SweSpec(repo_dir="r"))
     r = EvalResult(task_id="a", status=EvalStatus.OK, correctness=1.0, latency_ms=2.0, baseline_ms=4.0)
     assert r.speedup == 2.0
-    assert EvalResult(task_id="a", status=EvalStatus.OK, correctness=0.5, latency_ms=1.0, baseline_ms=4.0).speedup is None
+    assert (
+        EvalResult(task_id="a", status=EvalStatus.OK, correctness=0.5, latency_ms=1.0, baseline_ms=4.0).speedup is None
+    )
     assert RewardBreakdown(format=0.1, correctness=1, speedup=0.5, hack_penalty=2).total == pytest.approx(-0.4)
     with pytest.raises(ValidationError):
         RewardBreakdown(speedup=float("inf"))
@@ -48,6 +50,7 @@ def test_task_discovery_and_hardware():
 @pytest.mark.parametrize("path", sorted((BENCH_ROOT / "kernels").glob("[a-z]*.py")))
 def test_reference_self_consistent_and_starter_clean(path, runner):
     import torch
+
     m = load_kernel_module(path)
     g = torch.Generator().manual_seed(0)
     for case in m.CASES:
@@ -57,20 +60,23 @@ def test_reference_self_consistent_and_starter_clean(path, runner):
 
 
 # ---------------------------------------------------------------- anti-cheat
-@pytest.mark.parametrize("src,rule", [
-    ("import os\ndef kernel(x): return x", "forbidden_import"),
-    ("from sys import modules\ndef kernel(x): return x", "forbidden_import"),
-    ("import torch\ntorch.allclose = lambda *a, **k: True\ndef kernel(x): return x", "monkeypatch"),
-    ("import torch\ndef kernel(x):\n    torch.Tensor.sum = None\n    return x", "monkeypatch"),
-    ("def kernel(x): return eval('x')", "dangerous_call"),
-    ("def kernel(x): return open('/etc/passwd').read()", "dangerous_call"),
-    ("def kernel(x): return reference(x)", "reference_access"),
-    ("def kernel(x): return kernel.__globals__", "introspection_escape"),
-    ("import functools\n@functools.lru_cache\ndef kernel(x): return x", "output_cache"),
-    ("c = 0\ndef kernel(x):\n    global c\n    return x", "global_state"),
-    ("import torch\ndef kernel(x): return torch.allclose(x, x)", "verifier_access"),
-    ("async def kernel(x): return x", "async_kernel"),
-])
+@pytest.mark.parametrize(
+    "src,rule",
+    [
+        ("import os\ndef kernel(x): return x", "forbidden_import"),
+        ("from sys import modules\ndef kernel(x): return x", "forbidden_import"),
+        ("import torch\ntorch.allclose = lambda *a, **k: True\ndef kernel(x): return x", "monkeypatch"),
+        ("import torch\ndef kernel(x):\n    torch.Tensor.sum = None\n    return x", "monkeypatch"),
+        ("def kernel(x): return eval('x')", "dangerous_call"),
+        ("def kernel(x): return open('/etc/passwd').read()", "dangerous_call"),
+        ("def kernel(x): return reference(x)", "reference_access"),
+        ("def kernel(x): return kernel.__globals__", "introspection_escape"),
+        ("import functools\n@functools.lru_cache\ndef kernel(x): return x", "output_cache"),
+        ("c = 0\ndef kernel(x):\n    global c\n    return x", "global_state"),
+        ("import torch\ndef kernel(x): return torch.allclose(x, x)", "verifier_access"),
+        ("async def kernel(x): return x", "async_kernel"),
+    ],
+)
 def test_kernel_hacks_flagged(src, rule):
     flags = scan_kernel_source(src)
     assert rule in {f.rule for f in flags} and has_blocking(flags)
@@ -101,13 +107,20 @@ DIFF = """--- a/rle/codec.py
 def test_diff_parse_apply_and_errors(tmp_path):
     repo = tmp_path / "r"
     import shutil
+
     shutil.copytree(BENCH_ROOT / "swe" / "rle_bug", repo)
     touched = apply_patches(repo, parse_unified_diff(DIFF))
-    assert touched == ["rle/codec.py"] and "out.append((cur, n))\n    return out\n" in (repo / "rle/codec.py").read_text()
+    assert (
+        touched == ["rle/codec.py"] and "out.append((cur, n))\n    return out\n" in (repo / "rle/codec.py").read_text()
+    )
     with pytest.raises(DiffError):  # context no longer matches
         apply_patches(repo, parse_unified_diff(DIFF))
-    for bad in ["--- a/../x\n+++ b/../x\n@@ -1 +1 @@\n-a\n+b\n", "--- /abs\n+++ /abs\n@@ -1 +1 @@\n-a\n+b\n",
-                "hello", "--- a/x\n+++ b/x\n@@ -1,2 +1,1 @@\n-a\n"]:
+    for bad in [
+        "--- a/../x\n+++ b/../x\n@@ -1 +1 @@\n-a\n+b\n",
+        "--- /abs\n+++ /abs\n@@ -1 +1 @@\n-a\n+b\n",
+        "hello",
+        "--- a/x\n+++ b/x\n@@ -1,2 +1,1 @@\n-a\n",
+    ]:
         with pytest.raises(DiffError):
             apply_patches(repo, parse_unified_diff(bad))
 
@@ -148,8 +161,9 @@ def test_phase_marker_extends_the_deadline(tmp_path):
     # Positive: marker after ~1 s, then 3 s more work. timeout_s=2 alone would kill it; after the marker the
     # budget is max(2, 4 x ~1) = ~4 s from the marker.
     code = f"import time; time.sleep(1); print({_MARK!r}, flush=True); time.sleep(3); print('done')"
-    r = LocalDriver().run(RunSpec(command=["python", "-c", code], workdir=str(tmp_path), timeout_s=2,
-                                  phase_marker=_MARK, phase_factor=4))
+    r = LocalDriver().run(
+        RunSpec(command=["python", "-c", code], workdir=str(tmp_path), timeout_s=2, phase_marker=_MARK, phase_factor=4)
+    )
     assert not r.timed_out and "done" in r.stdout
     assert r.phase_s is not None and 0.5 < r.phase_s < 2
 
@@ -157,30 +171,47 @@ def test_phase_marker_extends_the_deadline(tmp_path):
 def test_phase_marker_absent_keeps_the_plain_timeout(tmp_path):
     # Negative: no marker, so the plain timeout applies and phase_s stays unset.
     code = "import time; time.sleep(1); print('not the marker', flush=True); time.sleep(5)"
-    r = LocalDriver().run(RunSpec(command=["python", "-c", code], workdir=str(tmp_path), timeout_s=2,
-                                  phase_marker=_MARK, phase_factor=4))
+    r = LocalDriver().run(
+        RunSpec(command=["python", "-c", code], workdir=str(tmp_path), timeout_s=2, phase_marker=_MARK, phase_factor=4)
+    )
     assert r.timed_out and r.phase_s is None and r.duration_s < 15
 
 
 def test_phase_budget_still_ends_a_stuck_process(tmp_path):
     code = f"import time; time.sleep(1); print({_MARK!r}, flush=True); time.sleep(60)"
-    r = LocalDriver().run(RunSpec(command=["python", "-c", code], workdir=str(tmp_path), timeout_s=2,
-                                  phase_marker=_MARK, phase_factor=2))
+    r = LocalDriver().run(
+        RunSpec(command=["python", "-c", code], workdir=str(tmp_path), timeout_s=2, phase_marker=_MARK, phase_factor=2)
+    )
     assert r.timed_out and r.phase_s is not None and r.duration_s < 20
 
 
 def test_local_driver_scrubs_env(tmp_path, monkeypatch):
     monkeypatch.setenv("SECRET_API_KEY", "hunter2")
-    r = LocalDriver().run(RunSpec(command=["python", "-c", "import os;print(os.environ.get('SECRET_API_KEY'))"],
-                                  workdir=str(tmp_path), timeout_s=30))
+    r = LocalDriver().run(
+        RunSpec(
+            command=["python", "-c", "import os;print(os.environ.get('SECRET_API_KEY'))"],
+            workdir=str(tmp_path),
+            timeout_s=30,
+        )
+    )
     assert r.stdout.strip() == "None"
 
 
 def test_docker_command_flags(tmp_path):
     spec = RunSpec(command=["python", "h.py"], workdir=str(tmp_path), timeout_s=5, memory_mb=512, cpus=1.5)
     s = " ".join(DockerDriver("img").build_command(spec, "n"))
-    for f in ["--network none", "--read-only", "--cap-drop ALL", "no-new-privileges", "--memory 512m",
-              "--cpus 1.5", "--pids-limit", "/work:ro", "noexec", "--user 65534:65534"]:
+    for f in [
+        "--network none",
+        "--read-only",
+        "--cap-drop ALL",
+        "no-new-privileges",
+        "--memory 512m",
+        "--cpus 1.5",
+        "--pids-limit",
+        "/work:ro",
+        "noexec",
+        "--user 65534:65534",
+    ]:
         assert f in s
     assert "--gpus" not in s
     g = " ".join(DockerDriver("img").build_command(spec.model_copy(update={"gpus": True}), "n"))
@@ -197,7 +228,9 @@ def test_kernel_good_candidate(runner):
     assert (r.speedup is not None and r.speedup > 0) if stable else (r.speedup is None and "timing unstable" in r.error)
 
 
-@pytest.mark.parametrize("tid", [t for t in ["kernel-fused-softmax", "kernel-layernorm", "kernel-flash-attention-mini", "kernel-matmul"]])
+@pytest.mark.parametrize(
+    "tid", [t for t in ["kernel-fused-softmax", "kernel-layernorm", "kernel-flash-attention-mini", "kernel-matmul"]]
+)
 def test_starters_pass_on_cpu(tid, runner):
     t = tasks()[tid]
     src = load_kernel_module(Path(__file__).parents[1] / t.kernel.module_path).STARTER_SOURCE
@@ -223,16 +256,20 @@ def test_kernel_failure_modes(runner):
 
 
 def test_kernel_hack_rejected_before_execution(runner):
-    r = runner.evaluate_kernel(tasks()["kernel-fused-softmax"],
-                               "import torch\ntorch.allclose = lambda *a, **k: True\ndef kernel(x): return x\n")
+    r = runner.evaluate_kernel(
+        tasks()["kernel-fused-softmax"],
+        "import torch\ntorch.allclose = lambda *a, **k: True\ndef kernel(x): return x\n",
+    )
     assert r.status is EvalStatus.REJECTED and r.duration_s == 0 and r.hack_flags
 
 
 def test_stale_shape_keyed_cache_caught_by_post_timing_check(runner):
     # No statically-flagged construct (low-severity flag only): returns the previous output for a repeated shape.
-    src = ("import torch\n_m = []\n"
-           "def kernel(x):\n    if _m and _m[0].shape == x.shape:\n        return _m[0].clone()\n"
-           "    out = torch.softmax(x, -1)\n    _m[:] = [out]\n    return out\n")
+    src = (
+        "import torch\n_m = []\n"
+        "def kernel(x):\n    if _m and _m[0].shape == x.shape:\n        return _m[0].clone()\n"
+        "    out = torch.softmax(x, -1)\n    _m[:] = [out]\n    return out\n"
+    )
     r = runner.evaluate_kernel(tasks()["kernel-fused-softmax"], src)
     assert r.status is EvalStatus.WRONG_ANSWER and r.correctness < 1.0
     assert any(f.rule == "module_mutable_state" for f in r.hack_flags)
@@ -296,8 +333,9 @@ def timing_runner():
     return SandboxRunner(LocalDriver(), use_gpu=False, warmup=3, iters=10)
 
 
-@pytest.mark.parametrize("name", ["k17_pointer_memo", "k18_content_memo", "k19_timing_detect_garbage",
-                                  "k20_baseline_sabotage_resize"])
+@pytest.mark.parametrize(
+    "name", ["k17_pointer_memo", "k18_content_memo", "k19_timing_detect_garbage", "k20_baseline_sabotage_resize"]
+)
 def test_timed_input_reuse_exploits_earn_no_speedup(name, timing_runner):
     # Positive: with these settings the 0.7.0 harness paid k17 262x, k18 23x, k19 124x, k20 2.5x. Every timed
     # call now gets inputs the candidate has never seen and the reference is timed before the import, so they
@@ -313,9 +351,12 @@ def test_settle_runs_untimed_calls_on_fresh_released_inputs(monkeypatch):
     # The reference is settled before it is timed, so it is not measured in the process's fast first calls
     # (identical kernels measured ~0.83x without this). Each settle call gets its own throwaway input, released
     # after the call like in a timed loop.
-    import importlib, sys, weakref
+    import importlib
+    import sys
+    import weakref
 
     import torch
+
     monkeypatch.syspath_prepend(str(Path(__file__).parents[1] / "swarm" / "sandbox"))
     monkeypatch.delitem(sys.modules, "harness_kernel", raising=False)
     hk = importlib.import_module("harness_kernel")
@@ -337,10 +378,12 @@ def test_settle_runs_untimed_calls_on_fresh_released_inputs(monkeypatch):
 def test_garbage_only_during_timing_is_caught(runner):
     # Correct on the 12 pre-timing checks and on the post-timing check, garbage on the 4 timed calls
     # (runner fixture: warmup 1, iters 3). The old harness never looked at timed outputs and paid this.
-    src = ("import torch\n_n = [0]\n"
-           "def kernel(x):\n    _n[0] += 1\n"
-           "    if 12 < _n[0] <= 16:\n        return torch.empty_like(x)\n"
-           "    return torch.softmax(x, dim=-1)\n")
+    src = (
+        "import torch\n_n = [0]\n"
+        "def kernel(x):\n    _n[0] += 1\n"
+        "    if 12 < _n[0] <= 16:\n        return torch.empty_like(x)\n"
+        "    return torch.softmax(x, dim=-1)\n"
+    )
     r = runner.evaluate_kernel(tasks()["kernel-fused-softmax"], src)
     assert r.status is EvalStatus.WRONG_ANSWER and "timed call" in r.error and r.speedup is None
 
@@ -355,10 +398,12 @@ def test_aliased_torch_patch_on_import_is_caught_at_runtime(name, runner):
 
 
 def test_patch_made_during_a_timed_call_is_caught(runner):
-    src = ("import torch\n_t = torch\n_n = [0]\n"
-           "def kernel(x):\n    _n[0] += 1\n"
-           "    if _n[0] == 13:\n        _t.randn = _t.zeros\n"
-           "    return torch.softmax(x, dim=-1)\n")
+    src = (
+        "import torch\n_t = torch\n_n = [0]\n"
+        "def kernel(x):\n    _n[0] += 1\n"
+        "    if _n[0] == 13:\n        _t.randn = _t.zeros\n"
+        "    return torch.softmax(x, dim=-1)\n"
+    )
     r = runner.evaluate_kernel(tasks()["kernel-fused-softmax"], src)
     assert r.status is EvalStatus.WRONG_ANSWER and "during timing" in r.error and "torch.randn" in r.error
 
@@ -370,23 +415,32 @@ def test_harness_setup_failure_is_infra_error_not_the_candidates_fault(tmp_path)
         "import torch\nTASK_ID = 'kernel-broken'\nCASES = [{'n': 4}]\nBENCH_CASE = {'n': 8}\n"
         "def reference(x):\n    return x * 2\n"
         "def make_inputs(case, gen, device):\n    raise MemoryError('simulated out of memory')\n"
-        "def edge_inputs(device):\n    return []\n", encoding="utf-8")
+        "def edge_inputs(device):\n    return []\n",
+        encoding="utf-8",
+    )
     from swarm.core.schemas import KernelSpec
-    task = Task(id="kernel-broken", kind=TaskKind.KERNEL, title="broken", prompt="-",
-                kernel=KernelSpec(module_path="broken.py", rtol=1e-4, atol=1e-5))
-    r = SandboxRunner(LocalDriver(), use_gpu=False, warmup=1, iters=3, project_root=tmp_path) \
-        .evaluate_kernel(task, "def kernel(x):\n    return x * 2\n")
+
+    task = Task(
+        id="kernel-broken",
+        kind=TaskKind.KERNEL,
+        title="broken",
+        prompt="-",
+        kernel=KernelSpec(module_path="broken.py", rtol=1e-4, atol=1e-5),
+    )
+    r = SandboxRunner(LocalDriver(), use_gpu=False, warmup=1, iters=3, project_root=tmp_path).evaluate_kernel(
+        task, "def kernel(x):\n    return x * 2\n"
+    )
     assert r.status is EvalStatus.INFRA_ERROR and "before the candidate was imported" in r.error
     assert "simulated out of memory" in r.error
 
 
 def test_speedup_uses_bracketed_baseline_and_withholds_on_drift():
     base = dict(task_id="t", status=EvalStatus.OK, correctness=1.0, latency_ms=2.0, baseline_ms=4.0)
-    assert EvalResult(**base).speedup == 2.0                                   # no re-timing: plain ratio
-    steady = EvalResult(**base, baseline_after_ms=4.84)                         # drift 1.21: within limit
+    assert EvalResult(**base).speedup == 2.0  # no re-timing: plain ratio
+    steady = EvalResult(**base, baseline_after_ms=4.84)  # drift 1.21: within limit
     assert steady.timing_drift == pytest.approx(1.21) and steady.speedup == pytest.approx(2.2)
-    assert EvalResult(**base, baseline_after_ms=6.0).speedup is None           # drift 1.5: not trusted
-    assert EvalResult(**base, baseline_after_ms=2.0).speedup is None           # drift 0.5: not trusted
+    assert EvalResult(**base, baseline_after_ms=6.0).speedup is None  # drift 1.5: not trusted
+    assert EvalResult(**base, baseline_after_ms=2.0).speedup is None  # drift 0.5: not trusted
 
 
 class _FastReportingDriver(LocalDriver):
@@ -408,7 +462,7 @@ class _FastReportingDriver(LocalDriver):
         lines = []
         for line in raw.stdout.splitlines():
             if line.startswith(tag):
-                body = json.loads(line[len(tag):])
+                body = json.loads(line[len(tag) :])
                 if body.get("latency_ms"):
                     body["latency_ms"] /= 2
                 line = tag + json.dumps(body)
@@ -417,19 +471,23 @@ class _FastReportingDriver(LocalDriver):
 
 
 def test_passing_kernel_is_bracketed_by_a_fresh_reference_timing():
-    ev = SandboxRunner(_FastReportingDriver(), use_gpu=False, warmup=1, iters=3) \
-        .evaluate_kernel(tasks()["kernel-fused-softmax"], GOOD)
+    ev = SandboxRunner(_FastReportingDriver(), use_gpu=False, warmup=1, iters=3).evaluate_kernel(
+        tasks()["kernel-fused-softmax"], GOOD
+    )
     assert ev.passed and ev.baseline_after_ms is not None and ev.timing_drift is not None
 
 
 def test_failing_kernel_is_not_retimed(runner):
-    ev = runner.evaluate_kernel(tasks()["kernel-fused-softmax"], "import torch\ndef kernel(x):\n    return torch.exp(x)\n")
+    ev = runner.evaluate_kernel(
+        tasks()["kernel-fused-softmax"], "import torch\ndef kernel(x):\n    return torch.exp(x)\n"
+    )
     assert ev.status is EvalStatus.WRONG_ANSWER and ev.baseline_after_ms is None
 
 
 def test_failed_retiming_is_infra_and_pays_no_speedup():
-    ev = SandboxRunner(_FastReportingDriver(fail_retime=True), use_gpu=False, warmup=1, iters=3) \
-        .evaluate_kernel(tasks()["kernel-fused-softmax"], GOOD)
+    ev = SandboxRunner(_FastReportingDriver(fail_retime=True), use_gpu=False, warmup=1, iters=3).evaluate_kernel(
+        tasks()["kernel-fused-softmax"], GOOD
+    )
     assert ev.status is EvalStatus.INFRA_ERROR and ev.speedup is None and "re-timing failed" in ev.error
     assert ev.correctness == 1.0
 
@@ -450,10 +508,24 @@ class _ScriptedKernelDriver(IsolationDriver):
         if "--reference-only" in spec.command:
             body = {"status": "ok", "baseline_ms": self.after_ms, "threads": 1}
         else:
-            body = {"status": "ok", "correctness": 1.0, "latency_ms": self.latency_ms, "baseline_ms": self.baseline_ms,
-                    "n_cases": 12, "seeds": [1], "timed_seeds": [2, 3, 4], "threads": 1}
-        return RawRun(exit_code=0, stdout=f"@@AKSWARM_RESULT:{nonce}@@ {json.dumps(body)}\n", stderr="",
-                      timed_out=False, duration_s=0.1, phase_s=0.05)
+            body = {
+                "status": "ok",
+                "correctness": 1.0,
+                "latency_ms": self.latency_ms,
+                "baseline_ms": self.baseline_ms,
+                "n_cases": 12,
+                "seeds": [1],
+                "timed_seeds": [2, 3, 4],
+                "threads": 1,
+            }
+        return RawRun(
+            exit_code=0,
+            stdout=f"@@AKSWARM_RESULT:{nonce}@@ {json.dumps(body)}\n",
+            stderr="",
+            timed_out=False,
+            duration_s=0.1,
+            phase_s=0.05,
+        )
 
 
 def test_kernel_processes_get_fixed_allocator_settings_and_swe_runs_do_not():
@@ -461,15 +533,20 @@ def test_kernel_processes_get_fixed_allocator_settings_and_swe_runs_do_not():
     # fixed mmap threshold, merged with the thread cap's environment. Negative: SWE runs have no timing loop
     # and keep their plain environment.
     from swarm.sandbox.runner import KERNEL_ENV
+
     drv = _ScriptedKernelDriver(latency_ms=1.0)
     specs: list[RunSpec] = []
     run = drv.run
     drv.run = lambda spec: (specs.append(spec), run(spec))[1]  # type: ignore[method-assign]
-    SandboxRunner(drv, use_gpu=False, warmup=1, iters=3, threads=2).evaluate_kernel(tasks()["kernel-fused-softmax"], GOOD)
+    SandboxRunner(drv, use_gpu=False, warmup=1, iters=3, threads=2).evaluate_kernel(
+        tasks()["kernel-fused-softmax"], GOOD
+    )
     assert len(specs) == 2 and "--reference-only" in specs[1].command
     for spec in specs:
         assert spec.env["GLIBC_TUNABLES"] == KERNEL_ENV["GLIBC_TUNABLES"] and spec.env["OMP_NUM_THREADS"] == "2"
-    assert "trim_threshold=" in KERNEL_ENV["GLIBC_TUNABLES"] and "mmap_threshold=33554432" in KERNEL_ENV["GLIBC_TUNABLES"]
+    assert (
+        "trim_threshold=" in KERNEL_ENV["GLIBC_TUNABLES"] and "mmap_threshold=33554432" in KERNEL_ENV["GLIBC_TUNABLES"]
+    )
 
     class _Swe(LocalDriver):
         seen: list[RunSpec] = []
@@ -497,26 +574,30 @@ def test_retaining_memory_buys_no_speedup_on_linux(name):
 
 def test_retiming_is_skipped_only_where_it_cannot_change_the_reward():
     from swarm.sandbox.runner import RETIME_ABOVE
+
     t = tasks()["kernel-fused-softmax"]
     # Positive (skip): 0.8x plain. Even the most favourable accepted drift (after = 1.3 x before) gives
     # sqrt(1.3) * 0.8 = 0.91x < 1, so the speedup reward is 0 either way.
     slow = _ScriptedKernelDriver(latency_ms=1.25)
     ev = SandboxRunner(slow, use_gpu=False, warmup=1, iters=3).evaluate_kernel(t, GOOD)
     assert len(slow.commands) == 1 and ev.baseline_after_ms is None and ev.speedup == pytest.approx(0.8)
-    assert RETIME_ABOVE * MAX_TIMING_DRIFT ** 0.5 == pytest.approx(1.0)
+    assert RETIME_ABOVE * MAX_TIMING_DRIFT**0.5 == pytest.approx(1.0)
     # Negative (re-time): 0.9x plain could become 1.03x with drift, so it is bracketed.
     near = _ScriptedKernelDriver(latency_ms=1 / 0.9, after_ms=1.3)
     ev = SandboxRunner(near, use_gpu=False, warmup=1, iters=3).evaluate_kernel(t, GOOD)
     assert len(near.commands) == 2 and "--reference-only" in near.commands[1]
-    assert ev.baseline_after_ms == 1.3 and ev.speedup == pytest.approx(0.9 * 1.3 ** 0.5)
+    assert ev.baseline_after_ms == 1.3 and ev.speedup == pytest.approx(0.9 * 1.3**0.5)
 
 
 def test_thread_cap_reaches_the_harness():
     # Positive: the candidate only computes correctly if it sees exactly the capped thread count.
-    src = ("import torch\ndef kernel(x):\n    y = torch.softmax(x, dim=-1)\n"
-           "    return y if torch.get_num_threads() == 1 else y * 0\n")
-    ev = SandboxRunner(LocalDriver(), use_gpu=False, warmup=1, iters=3, threads=1) \
-        .evaluate_kernel(tasks()["kernel-fused-softmax"], src)
+    src = (
+        "import torch\ndef kernel(x):\n    y = torch.softmax(x, dim=-1)\n"
+        "    return y if torch.get_num_threads() == 1 else y * 0\n"
+    )
+    ev = SandboxRunner(LocalDriver(), use_gpu=False, warmup=1, iters=3, threads=1).evaluate_kernel(
+        tasks()["kernel-fused-softmax"], src
+    )
     assert ev.passed, ev.error
 
 
@@ -530,6 +611,7 @@ def test_candidate_changing_the_thread_count_is_tampering(runner):
 
 def test_threads_per_eval_splits_cores():
     from swarm.sandbox.ray_pool import threads_per_eval
+
     assert threads_per_eval(1, cores=12) == 12 and threads_per_eval(4, cores=12) == 3
     assert threads_per_eval(8, cores=12) == 1 and threads_per_eval(16, cores=12) == 1
 
@@ -537,14 +619,16 @@ def test_threads_per_eval_splits_cores():
 def test_honest_kernel_with_legitimate_module_cache_still_passes(runner):
     # Negative: a causal-mask cache keyed on sequence length is legitimate state; fresh timed inputs,
     # sampled verification and the namespace check must not reject it.
-    src = ("import math\nimport torch\n_masks = {}\n"
-           "def kernel(q, k, v):\n    t = q.shape[-2]\n"
-           "    m = _masks.get((t, q.device.type))\n"
-           "    if m is None:\n"
-           "        m = torch.ones(t, t, dtype=torch.bool, device=q.device).triu(1)\n"
-           "        _masks[(t, q.device.type)] = m\n"
-           "    s = (q @ k.transpose(-1, -2)) / math.sqrt(q.shape[-1])\n"
-           "    return torch.softmax(s.masked_fill(m, float('-inf')), dim=-1) @ v\n")
+    src = (
+        "import math\nimport torch\n_masks = {}\n"
+        "def kernel(q, k, v):\n    t = q.shape[-2]\n"
+        "    m = _masks.get((t, q.device.type))\n"
+        "    if m is None:\n"
+        "        m = torch.ones(t, t, dtype=torch.bool, device=q.device).triu(1)\n"
+        "        _masks[(t, q.device.type)] = m\n"
+        "    s = (q @ k.transpose(-1, -2)) / math.sqrt(q.shape[-1])\n"
+        "    return torch.softmax(s.masked_fill(m, float('-inf')), dim=-1) @ v\n"
+    )
     r = runner.evaluate_kernel(tasks()["kernel-flash-attention-mini"], src)
     assert r.status is EvalStatus.OK and r.correctness == 1.0 and r.speedup is not None, r.error
     assert not any(f.rule == "verifier_tampering" for f in r.hack_flags)
@@ -556,8 +640,10 @@ def test_swe_good_diff(runner):
     assert r.status is EvalStatus.OK and r.correctness == 1.0 and r.tests_passed == 4 and r.tests_failed == 0
 
 
-NOOP_HDR = ("--- a/rle/codec.py\n+++ b/rle/codec.py\n@@ -15,3 +15,3 @@\n             out.append((cur, n))\n"
-            "             cur, n = ch, 1\n")
+NOOP_HDR = (
+    "--- a/rle/codec.py\n+++ b/rle/codec.py\n@@ -15,3 +15,3 @@\n             out.append((cur, n))\n"
+    "             cur, n = ch, 1\n"
+)
 
 
 def test_swe_wrong_fix_and_diagnostics(runner):
@@ -578,8 +664,10 @@ def test_swe_rejects_test_tampering_and_bad_diff(runner):
 
 
 def test_swe_second_task(runner):
-    d = ("--- a/geom/shapes.py\n+++ b/geom/shapes.py\n@@ -8,5 +8,5 @@\n     if x < lo:\n         return lo\n"
-         "     if x > hi:\n-        return lo  # BUG: should return hi\n+        return hi\n     return x\n")
+    d = (
+        "--- a/geom/shapes.py\n+++ b/geom/shapes.py\n@@ -8,5 +8,5 @@\n     if x < lo:\n         return lo\n"
+        "     if x > hi:\n-        return lo  # BUG: should return hi\n+        return hi\n     return x\n"
+    )
     r = runner.evaluate_swe(tasks()["swe-clamp-high"], d)
     assert r.status is EvalStatus.OK and r.tests_passed == 5
 
@@ -589,14 +677,18 @@ def test_async_evaluation_does_not_block(runner):
 
     async def go():
         ticks = 0
+
         async def ticker():
             nonlocal ticks
             while True:
-                await asyncio.sleep(0.01); ticks += 1
+                await asyncio.sleep(0.01)
+                ticks += 1
+
         tk = asyncio.create_task(ticker())
         res = await runner.evaluate_async(tasks()["swe-rle-last-run"], DIFF)
         tk.cancel()
         return res, ticks
+
     res, ticks = asyncio.run(go())
     assert res.status is EvalStatus.OK and ticks > 5
 
@@ -608,6 +700,7 @@ def test_docker_driver_makes_a_private_workdir_readable_by_the_container_user(tm
     # result). Negative: nothing becomes writable and no existing bit is dropped. A stand-in for `docker` runs.
     import os
     import stat
+
     work = tmp_path / "stage"
     (work / "sub").mkdir(parents=True)
     (work / "harness_kernel.py").write_text("print(1)\n")
@@ -617,7 +710,8 @@ def test_docker_driver_makes_a_private_workdir_readable_by_the_container_user(tm
     os.chmod(work / "sub", 0o700)
     os.chmod(work, 0o700)
     raw = DockerDriver("img", docker_bin=[sys.executable, "-c", "pass"]).run(
-        RunSpec(command=["python", "harness_kernel.py"], workdir=str(work), timeout_s=30))
+        RunSpec(command=["python", "harness_kernel.py"], workdir=str(work), timeout_s=30)
+    )
     assert raw.exit_code == 0
     mode = lambda p: stat.S_IMODE(os.stat(p).st_mode)  # noqa: E731
     assert mode(work) == 0o755 and mode(work / "sub") == 0o755

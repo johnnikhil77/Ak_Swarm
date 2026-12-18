@@ -111,7 +111,9 @@ class EvalPool:
             dispatch()
         return [r if r is not None else _infra(reqs[k], "not run") for k, r in enumerate(results)]
 
-    async def evaluate_many_async(self, reqs: list[EvalRequest], batch_timeout_s: float | None = None) -> list[EvalResult]:
+    async def evaluate_many_async(
+        self, reqs: list[EvalRequest], batch_timeout_s: float | None = None
+    ) -> list[EvalResult]:
         return await asyncio.to_thread(self.evaluate_many, reqs, batch_timeout_s)
 
     def shutdown(self) -> None:

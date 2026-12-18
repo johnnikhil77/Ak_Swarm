@@ -1,4 +1,5 @@
 """Task: causal attention. Contract: `kernel(q, k, v) -> Tensor`, shapes [B, H, T, D]."""
+
 from __future__ import annotations
 
 import torch
@@ -30,7 +31,7 @@ def edge_inputs(device: str) -> list[tuple[torch.Tensor, ...]]:
     return [(big, big.clone(), torch.randn(1, 1, 16, 8, device=device))]
 
 
-STARTER_SOURCE = '''
+STARTER_SOURCE = """
 import math
 import torch
 
@@ -40,4 +41,4 @@ def kernel(q, k, v):
     mask = torch.triu(torch.ones(t, t, dtype=torch.bool, device=q.device), diagonal=1)
     scores = scores.masked_fill(mask, float("-inf"))
     return torch.softmax(scores, dim=-1) @ v
-'''
+"""

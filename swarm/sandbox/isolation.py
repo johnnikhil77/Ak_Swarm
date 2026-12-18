@@ -28,7 +28,7 @@ class _Msg(BaseModel):
 
 class RunSpec(_Msg):
     command: list[str] = Field(min_length=1)
-    workdir: str                          # host directory; mounted read-only at /work for Docker
+    workdir: str  # host directory; mounted read-only at /work for Docker
     timeout_s: float = Field(gt=0, le=3600)
     memory_mb: int = Field(default=2048, ge=64)
     cpus: float = Field(default=2.0, gt=0)
@@ -50,7 +50,7 @@ class RawRun(_Msg):
     timed_out: bool
     duration_s: float
     truncated: bool = False
-    phase_s: float | None = None       # seconds from start until `phase_marker` appeared, if it did
+    phase_s: float | None = None  # seconds from start until `phase_marker` appeared, if it did
 
 
 class IsolationDriver(ABC):
@@ -96,16 +96,23 @@ class _Capture:
         return self.buf.decode("utf-8", errors="replace"), self.total > self.cap
 
 
-def _execute(argv: list[str], env: dict[str, str] | None, cwd: str | None, spec: RunSpec,
-             cap: int, on_timeout: Callable[[subprocess.Popen[bytes]], None]) -> RawRun:
+def _execute(
+    argv: list[str],
+    env: dict[str, str] | None,
+    cwd: str | None,
+    spec: RunSpec,
+    cap: int,
+    on_timeout: Callable[[subprocess.Popen[bytes]], None],
+) -> RawRun:
     kwargs: dict[str, object] = {}
     if sys.platform == "win32":  # sys.platform, not os.name: mypy narrows only on sys.platform
         kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
     else:
         kwargs["start_new_session"] = True
     start = time.perf_counter()
-    proc = subprocess.Popen(argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                            stderr=subprocess.PIPE, **kwargs)  # type: ignore[call-overload]
+    proc = subprocess.Popen(
+        argv, cwd=cwd, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **kwargs
+    )  # type: ignore[call-overload]
     marker = spec.phase_marker.encode() if spec.phase_marker else None
     out, err = _Capture(proc.stdout, cap, marker), _Capture(proc.stderr, cap)
     deadline, extended, timed_out = start + spec.timeout_s, False, False
@@ -131,13 +138,34 @@ def _execute(argv: list[str], env: dict[str, str] | None, cwd: str | None, spec:
             proc.kill()
     o, t1 = out.result()
     e, t2 = err.result()
-    return RawRun(exit_code=None if timed_out else proc.returncode, stdout=o, stderr=e,
-                  timed_out=timed_out, duration_s=time.perf_counter() - start, truncated=t1 or t2,
-                  phase_s=None if out.marker_at is None else out.marker_at - start)
+    return RawRun(
+        exit_code=None if timed_out else proc.returncode,
+        stdout=o,
+        stderr=e,
+        timed_out=timed_out,
+        duration_s=time.perf_counter() - start,
+        truncated=t1 or t2,
+        phase_s=None if out.marker_at is None else out.marker_at - start,
+    )
 
 
-_ENV_WHITELIST = ("PATH", "SYSTEMROOT", "SYSTEMDRIVE", "TEMP", "TMP", "TMPDIR", "HOME", "USERPROFILE",
-                  "LOCALAPPDATA", "APPDATA", "COMSPEC", "PATHEXT", "VIRTUAL_ENV", "LANG", "LC_ALL")
+_ENV_WHITELIST = (
+    "PATH",
+    "SYSTEMROOT",
+    "SYSTEMDRIVE",
+    "TEMP",
+    "TMP",
+    "TMPDIR",
+    "HOME",
+    "USERPROFILE",
+    "LOCALAPPDATA",
+    "APPDATA",
+    "COMSPEC",
+    "PATHEXT",
+    "VIRTUAL_ENV",
+    "LANG",
+    "LC_ALL",
+)
 
 
 class LocalDriver(IsolationDriver):
@@ -181,6 +209,7 @@ def grant_container_read(root: str) -> None:
     host permissions to bind mounts). Only adds read (files) and read+traverse (dirs) for group and others; never
     removes a bit and never grants write: the mount is read-only anyway. The staged files (harness, task module,
     candidate source) are then readable by other host users while the evaluation runs."""
+
     def add(path: str, bits: int) -> None:
         mode = stat.S_IMODE(os.stat(path).st_mode)
         if mode | bits != mode:
@@ -198,8 +227,9 @@ class DockerDriver(IsolationDriver):
     name = "docker"
     is_security_boundary = True
 
-    def __init__(self, image: str = "akswarm-sandbox", docker_bin: list[str] | None = None,
-                 max_output_bytes: int = 1 << 20) -> None:
+    def __init__(
+        self, image: str = "akswarm-sandbox", docker_bin: list[str] | None = None, max_output_bytes: int = 1 << 20
+    ) -> None:
         self.image, self.docker = image, docker_bin or ["docker"]
         self.cap = max_output_bytes
 
@@ -211,16 +241,39 @@ class DockerDriver(IsolationDriver):
 
     def build_command(self, spec: RunSpec, name: str) -> list[str]:
         cmd = [
-            *self.docker, "run", "--rm", "--name", name,
-            "--network", "bridge" if spec.network else "none",
-            "--read-only", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-            "--user", "65534:65534",
-            "--memory", f"{spec.memory_mb}m", "--memory-swap", f"{spec.memory_mb}m",
-            "--cpus", str(spec.cpus), "--pids-limit", "256",
+            *self.docker,
+            "run",
+            "--rm",
+            "--name",
+            name,
+            "--network",
+            "bridge" if spec.network else "none",
+            "--read-only",
+            "--cap-drop",
+            "ALL",
+            "--security-opt",
+            "no-new-privileges",
+            "--user",
+            "65534:65534",
+            "--memory",
+            f"{spec.memory_mb}m",
+            "--memory-swap",
+            f"{spec.memory_mb}m",
+            "--cpus",
+            str(spec.cpus),
+            "--pids-limit",
+            "256",
             # exec is required on /tmp for JIT compilers (Triton, torch.compile) on GPU runs only
-            "--tmpfs", f"/tmp:rw,nosuid,size=512m{'' if spec.gpus else ',noexec'}",
-            "-v", f"{spec.workdir}:/work:ro", "-w", "/work",
-            "-e", "PYTHONDONTWRITEBYTECODE=1", "-e", "HOME=/tmp",
+            "--tmpfs",
+            f"/tmp:rw,nosuid,size=512m{'' if spec.gpus else ',noexec'}",
+            "-v",
+            f"{spec.workdir}:/work:ro",
+            "-w",
+            "/work",
+            "-e",
+            "PYTHONDONTWRITEBYTECODE=1",
+            "-e",
+            "HOME=/tmp",
         ]
         if spec.gpus:
             cmd += ["--gpus", "all"]
