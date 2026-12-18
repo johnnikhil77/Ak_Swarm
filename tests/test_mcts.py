@@ -9,7 +9,7 @@ import pytest
 from pydantic import ValidationError
 
 from swarm.core.reward import RewardConfig, compute_reward, normalize
-from swarm.core.schemas import EvalResult, EvalStatus, HackFlag, TaskKind
+from swarm.core.schemas import MAX_TIMING_DRIFT, EvalResult, EvalStatus, HackFlag, TaskKind
 from swarm.core.tasks import load_all_tasks
 from swarm.search.best_of_n import BestOfNRefine
 from swarm.search.client import (
@@ -384,7 +384,15 @@ def test_mcts_end_to_end_real_sandbox_dry_run():
     res = RUN(MCTS(ScriptedClient(fn), RunnerEvaluator(runner), c).run(KTASK))
     statuses = {n.attempt.eval.status for n in res.nodes if n.attempt.eval}
     assert EvalStatus.WRONG_ANSWER in statuses and EvalStatus.REJECTED in statuses and EvalStatus.OK in statuses
-    assert res.solved and res.best_speedup is not None and res.best_reward > 1.0
+    assert res.solved and res.best_reward > 1.0
+    # warmup=1, iters=3 makes timings noisy. As in test_kernel_good_candidate: the speedup is paid unless the fresh-
+    # process re-timing ran and the reference moved more than MAX_TIMING_DRIFT, in which case it is withheld with
+    # "timing unstable". (No re-timing, drift None, when the plain speedup is below RETIME_ABOVE.)
+    ok = next(n.attempt.eval for n in res.nodes if n.attempt.eval and n.attempt.eval.status is EvalStatus.OK)
+    if ok.timing_drift is None or 1 / MAX_TIMING_DRIFT <= ok.timing_drift <= MAX_TIMING_DRIFT:
+        assert ok.speedup is not None and ok.speedup > 0 and res.best_speedup is not None
+    else:
+        assert ok.speedup is None and "timing unstable" in ok.error and res.best_speedup is None
     rejected = [n for n in res.nodes if n.attempt.eval and n.attempt.eval.status is EvalStatus.REJECTED]
     assert rejected[0].attempt.reward.hack_penalty > 0 and rejected[0].attempt.reward.total < 0
     assert res.eval_passed.count(True) == 1 and len(res.eval_passed) == res.evals
