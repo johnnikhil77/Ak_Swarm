@@ -25,24 +25,17 @@ only then for being faster.
 
 | Claim | Evidence |
 |---|---|
-| Untrusted code cannot reach the network or write outside its tmpfs | 4 probes inside `DockerDriver` blocked: outbound network, write to `/work`, write to `/usr`, exec from `noexec /tmp` |
+| The configured container controls are in effect | `tests/test_docker_isolation.py`, 9 probes through `DockerDriver` in CI: uid 65534 with empty capability sets, no network, read-only root and workdir, `noexec` size-capped `/tmp`, cgroup memory/CPU/pids limits and an OOM kill, no host environment, `docker kill` on timeout |
 | A real kernel evaluation runs through the hardened container | `tests/test_sandbox.py::test_docker_driver_real` (CPU) |
 | Anti-cheat blocks known reward hacks before and during execution | 64 sandbox tests, plus the [hack zoo](#hack-zoo): of 34 exploits, 18 are rejected before execution, 10 at runtime, 4 run but gain nothing, 2 are paid; the outcome of every fixture is checked in CI |
 | GRPO maths is correct | Gradient-checked loss and advantages (`tests/test_grpo.py`); toy loop reward 0.27 → 1.06 over 30 steps on a tiny random GPT-2 |
 | Library code is fully typed | `mypy --strict swarm src scripts`: 0 errors in 59 files |
 
-<!-- HEADLINE RESULT. Replace the table above with this once the GPU run exists (n ≥ 30 tasks, 95% CI):
-| Method | pass@1 | pass@8 | evals / task | Model | Hardware |
-|---|---|---|---|---|---|
-| Single sample | — | — | 1 | Qwen2.5-Coder-1.5B | 1× L4 |
-| Best-of-N (N=8) | — | — | 8 | | |
-| PUCT MCTS (100-eval budget) | — | — | ≤100 | | |
--->
-
 ---
 
-[Architecture](#architecture) · [Reward](#reward) · [Quickstart](#quickstart) · [Benchmarks](#benchmarks) ·
-[Design trade-offs](#design-trade-offs) · [Failure modes](#failure-modes) · [Verification status](#verification-status) ·
+[Architecture](#architecture) · [Threat model](#threat-model) · [Reward](#reward) · [Quickstart](#quickstart) ·
+[Benchmarks](#benchmarks) · [Design trade-offs](#design-trade-offs) · [Failure modes](#failure-modes) ·
+[Verification status](#verification-status) · [What was not verified](#what-was-not-verified) ·
 [Repository layout](#repository-layout) · [Engineering standards](#engineering-standards) · [Roadmap](#roadmap)
 
 ---
@@ -122,6 +115,32 @@ sequenceDiagram
 
 ---
 
+## Threat model
+
+**Adversary:** the candidate, i.e. model-generated kernel source or an SWE diff. Assume it was optimised to
+maximise reward by any means, including attacking the verifier or the machine it runs on. The orchestrator,
+harness, task modules and task tests are trusted. **Assets:** the integrity of the reward, and the host.
+
+| Attack surface | Control | Where | Enforcement test |
+|---|---|---|---|
+| Network, exfiltration | `--network none` | `swarm/sandbox/isolation.py` | `test_no_network_access` |
+| Host filesystem | read-only root, workdir mounted `:ro`, `/tmp` tmpfs 512 MiB `noexec,nosuid` | same | `test_root_and_workdir_are_read_only`, `test_tmp_is_noexec_nosuid_and_size_capped` |
+| Privilege | uid 65534, `--cap-drop ALL`, `no-new-privileges` | same | `test_runs_as_unprivileged_user_with_no_capabilities` (checks the capability sets and the flag; makes no escalation attempt) |
+| Resource exhaustion | memory limit with swap disabled, `--cpus`, `--pids-limit 256`, wall-clock deadline then `docker kill` | same | `test_cgroup_limits_match_the_run_spec`, `test_memory_limit_is_enforced`, `test_pid_limit_is_enforced`, `test_timeout_kills_the_container` |
+| Host secrets in the environment | only `RunSpec.env` reaches the container | same | `test_host_environment_does_not_leak` |
+| Verifier tampering, reward hacking | static AST/diff scan, then runtime checks in the harness | `anticheat.py`, `harness_kernel.py` | `tests/test_sandbox.py`, hack zoo (`--check` in CI); 2 known exploits are still paid |
+| Kernel or container-runtime exploits | Docker's default seccomp profile; the host kernel is shared | — | **none** |
+
+The enforcement tests are in `tests/test_docker_isolation.py` and run in real containers in CI (`docker-sandbox`
+job, GitHub-hosted Ubuntu). They check that each configured control is in effect; they are not escape attempts.
+
+**Out of scope, not defended:** kernel and Docker-daemon vulnerabilities, side channels, GPU isolation (`--gpus all`
+also drops `noexec` on `/tmp` so JIT compilers work), and `LocalDriver`, which runs the candidate on the host with
+no isolation. **`scripts/run_search.py` and `scripts/run_grpo.py` default to `--driver local`; pass
+`--driver docker` for any model output.**
+
+---
+
 ## Reward
 
 Search and RL optimise the same signal (`swarm/core/reward.py`):
@@ -161,7 +180,8 @@ timed outputs, a fresh-input re-check after timing, and a per-run nonce on a pri
 python -m venv .venv && . .venv/bin/activate          # Windows: .venv\Scripts\activate
 pip install setuptools wheel
 pip install -e ".[dev,search,rl,telemetry]" --no-build-isolation
-pytest -q -m "not docker and not gpu"                  # ~13 min on 12 CPU cores; Ray actors dominate
+pytest -q -m "not docker and not gpu"                  # ~16 min on 12 CPU cores; Ray actors dominate
+ruff check . && ruff format --check .
 ```
 
 **Dry run (no model):** a scripted client replays a wrong kernel, then the starter. This exercises the real
@@ -188,7 +208,7 @@ python scripts/run_grpo.py --config configs/grpo_cpu_512.yaml --steps 2 \
 
 ```bash
 docker build -f docker/Dockerfile.sandbox -t akswarm-sandbox .     # 1.54 GB; needs ~6 GB free to build
-pytest -m docker                                                    # real isolated evaluation
+pytest -m docker                                                    # real isolated evaluation + isolation probes
 docker compose -f docker/docker-compose.yml up dashboard            # 217 MB image, loopback, read-only root
 ```
 
@@ -214,6 +234,18 @@ Ray 2.61, Docker 29. No GPU. (Sandbox telemetry and the hack zoo below record th
 | Dashboard image | 217 MB | Telemetry runtime only; `swarm.telemetry` imports no torch, Ray or numpy |
 | GRPO step, Qwen2.5-Coder-0.5B, fp32, LoRA r=8, G=2, 128 tokens | ~43 s | All completions truncated: reward 0, no update |
 | GRPO step, same model, G=4, 512 tokens, micro-batch 1 | 30+ min | pass rate 0 in both steps; bf16 was slower on this CPU |
+
+### Model quality
+
+Not yet benchmarked. This is the table the first GPU run fills in (n ≥ 30 tasks, 95% CI); until then every cell
+is empty on purpose.
+
+| Method | pass@1 | pass@8 | Evals / task | Model | Hardware |
+|---|---|---|---|---|---|
+| Single sample | Not yet benchmarked | Not yet benchmarked | 1 | — | — |
+| Best-of-N (N = 8) | Not yet benchmarked | Not yet benchmarked | 8 | — | — |
+| PUCT MCTS (100-eval budget) | Not yet benchmarked | Not yet benchmarked | ≤ 100 | — | — |
+| GPU kernel speedup vs PyTorch eager | Not yet benchmarked | — | — | — | — |
 
 ### Sandbox telemetry
 
@@ -370,7 +402,7 @@ so the false-positive rate on real model output is still unmeasured.
 | Oversubscribed host (parallel evaluations) | Honest evaluations timed out and scored as the candidate's failure (0/32 passed at 8 actors on 0.8.0) | Pool scaling benchmark | Thread cap per evaluation, setup-scaled candidate budget, `infra_error` for a timeout before the candidate loads. 32/32 passed at 8 actors once; throughput not measured | **Fixed in 0.9.0** (one run) |
 | Test deselection through an unprotected config file (`s05`, `.pytest.ini`) | Fewer tests run | `tests_disabled` when fewer than `min_tests` run | Caught only because `min_tests` equals the task's full test count; proposed: compare collected test IDs with the expected set | Partial |
 | Honest code trips a static rule | 3 of 20 honest solutions rejected: a `__main__` self-test calling `torch.allclose`, `lru_cache` on a helper, `import os` | Hack zoo honest set; reward-hacking audit log | None by design: a false positive costs one sample | **Observed, accepted** |
-| `LocalDriver` used with untrusted code | No isolation | — | Dev-only; Docker is the default in `DriverConfig` | By design |
+| `LocalDriver` used with untrusted code | No isolation: the candidate runs on the host | `secure_driver=false` in `run_search.py`'s `run.start` log event; `run_grpo.py` logs nothing | `DriverConfig` defaults to Docker, but the `run_search.py` and `run_grpo.py` CLIs default to `--driver local`; pass `--driver docker` | **Open** (CLI default) |
 | Docker data disk full during build | Image unpack I/O error, unusable image | Build failure | Keep ~6 GB free | Observed once |
 | Ray actor dies mid-eval | That request fails | `RayActorError` caught per request | Failure isolated to one `EvalResult` | Tested with 2 actors |
 | Real-model GRPO on CPU | 30+ min per step | Step timing in JSONL metrics | Needs a GPU | **Blocking for any real result** |
@@ -383,7 +415,7 @@ so the false-positive rate on real model output is still unmeasured.
 
 | Area | Verified | Not verified |
 |---|---|---|
-| Sandbox, anti-cheat, diff applier | 64 tests; hack zoo (34 exploits, 20 honest solutions, LocalDriver); one real `DockerDriver` kernel eval; 4 isolation probes | Hack zoo under `DockerDriver`; seccomp, container escape, resource-limit enforcement, GPU containers, Firecracker (not built) |
+| Sandbox, anti-cheat, diff applier | 64 tests; hack zoo (34 exploits, 20 honest solutions, LocalDriver); one real `DockerDriver` kernel eval; 9 isolation enforcement probes (`tests/test_docker_isolation.py`, CI only) | Hack zoo under `DockerDriver`; seccomp, container escape, probes on non-Linux hosts, GPU containers, Firecracker (not built) |
 | Ray EvalPool | Ordering and failure isolation with 2 actors; per-evaluation thread caps; 32/32 honest evaluations at 8 actors (one run) | Throughput with thread caps (the only run overlapped standby); multi-node |
 | Search | MCTS and Best-of-N end to end on the real sandbox with scripted completions; PUCT, budgets, eval cache | Any live LLM server (clients tested against `httpx.MockTransport` only); model quality |
 | GRPO | Gradient-checked maths; toy loop learns (0.27 → 1.06) | Learning on real code generation |
@@ -391,6 +423,26 @@ so the false-positive rate on real model output is still unmeasured.
 | Telemetry and dashboard | 9 tests; compose smoke test (health, metrics, JSON API, WebSocket, loopback-only binding) | Load, auth (none exists), concurrent writers |
 | Typing | `mypy --strict` on `swarm src scripts`: 0 errors | `tests/` (267 errors under `--strict`) |
 | Hardware | CPU | CUDA event timing, Triton starter, `--gpus`, QLoRA |
+
+---
+
+## What was not verified
+
+- **Container escape resistance.** No seccomp or AppArmor profile beyond Docker's defaults, no gVisor or
+  Firecracker, and no escape attempt has been run. The enforcement probes show the configured flags are in effect;
+  they do not show the boundary holds against a kernel or runtime exploit.
+- **The isolation probes on other hosts.** `tests/test_docker_isolation.py` has run only on GitHub-hosted Ubuntu
+  runners, not on Docker Desktop (Windows/macOS) or rootless Docker.
+- **The hack zoo inside the container.** The zoo runs through `LocalDriver`; only one kernel evaluation runs through
+  `DockerDriver` in CI.
+- **Model quality.** No pass@k or speedup result from a real model. The one real-model GRPO run (Qwen2.5-Coder-0.5B,
+  2 steps, CPU) had pass rate 0.
+- **Live LLM servers.** The vLLM/OpenAI-compatible and Ollama clients are tested only against `httpx.MockTransport`.
+- **GPU paths.** CUDA event timing, the Triton starter, `--gpus` containers, vLLM and QLoRA have never run.
+- **Scale.** EvalPool throughput with thread caps (the only run overlapped laptop standby), multi-node Ray, and the
+  dashboard under load or with concurrent writers.
+- **Static-scan false positives on real model output.** The honest set is 20 hand-written solutions.
+- **Typing of `tests/`.** Only `swarm`, `src` and `scripts` are under `mypy --strict`.
 
 ---
 
@@ -419,6 +471,7 @@ tests/         134 tests; markers: docker, ray, gpu
 ## Engineering standards
 
 - `mypy --strict` on all library code; frozen Pydantic models for every message.
+- `ruff check` and `ruff format --check` in CI (verifier fixtures under `benchmarks/hacks` and `benchmarks/swe` excluded).
 - Structured logging (`structlog`); no `print` in library code.
 - An explicit timeout on every subprocess; process-tree kill on timeout (`taskkill /T` on Windows, `killpg` elsewhere).
 - Every new rule or guardrail ships with a positive and a negative test.
@@ -440,7 +493,8 @@ Each item is ordered by how much it changes what this repo can claim.
 4. **Kernel speedups on GPU** vs PyTorch eager, with GPU model and driver recorded.
 5. **GRPO on a real model:** 3 seeds; reward and pass rate vs step.
 6. **Package consolidation:** move `swarm/` under `akswarm` to remove the import-shadowing failure mode.
-7. **`docs/threat-model.md`:** attacker capabilities, what each sandbox flag blocks, what is untested.
+7. **Harden the boundary beyond Docker defaults:** a custom seccomp profile and a gVisor (`runsc`) driver, each with
+   the enforcement probes re-run against it; switch the CLI default to `--driver docker`.
 
 ## References
 
@@ -448,3 +502,7 @@ Each item is ordered by how much it changes what this repo can claim.
 - Silver et al., 2017. *Mastering the game of Go without human knowledge* (PUCT).
 - Schulman, 2020. *Approximating KL divergence* (k3 estimator).
 - Chen et al., 2021. *Evaluating Large Language Models Trained on Code* (unbiased Pass@k).
+
+## License
+
+MIT. See [LICENSE](LICENSE).
